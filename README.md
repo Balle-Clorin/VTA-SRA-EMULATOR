@@ -1,0 +1,64 @@
+# Stylus SRA / VTA mismatch distortion simulator
+
+Streamlit app (`app.py`, REV11) that simulates a rigid line-contact stylus (MicroRidge-like) riding a
+modulated 45/45 groove, with the playback **SRA** (stylus rake angle) and **VTA** set independently
+of the cutting angles. It computes harmonic and intermodulation distortion numerically.
+
+## What it does
+
+- **Single tone**: HD2 to HD6 (all results in dB and %, with THD), fundamental loss, mono-sum and difference-signal HD2, compared with the matched
+  (tracing-distortion-only) case, plus a small-signal hand estimate as a sanity check.
+- **Two-tone IMD**: presets for 400 Hz + 4 kHz (LF +12 dB, flat), SMPTE 60 Hz + 7 kHz 4:1, CCIF 19 + 20 kHz, or
+  custom tones; flat groove-velocity levels or RIAA-weighted (electrical) levels. A simulated output FFT
+  (velocity or displacement, range adjustable, default 200 to 6000 Hz for 400 Hz + 4 kHz) shows the carrier, the LF
+  tone and the sidebands. Interaction products are
+  separated from each tone's own harmonics (important when f2 is a harmonic of f1, e.g. 400 Hz / 4 kHz).
+- **Sweeps**: 2nd harmonic vs frequency (matched, SRA only, VTA only, both) and an SRA x VTA error map.
+- **WAV distortion generator**: upload a WAV (or use a test signal) and get the file back with the distortion that
+  the chosen SRA/VTA errors cause, plus a distortion-only file, in-page playback, RMS figures in dB and % and a
+  spectrum of program and added distortion. The file is taken as the ideal playback signal (RIAA recording curve or flat
+  velocity, level scale set by the user), run through the stylus model on both walls, and converted back. The
+  contact calculation is reduced exactly to a 1-D envelope (SRA = flat-bottomed ridge of width L cos45 tan(error), VTA = position
+  shift tan(error) x vertical motion), checked against the 2-D solver. Needs `scipy`.
+- **User guide** at the top of the sidebar: how to use the app, the method and how to read the results.
+- **Geometry and notes**: side-view sketch of the contact line and motion axis, model description and limits.
+
+## Model in short
+
+| Item | Treatment |
+|---|---|
+| Groove | Two planar walls 45 deg from vertical; wall-normal displacement m(x) per wall |
+| Matched case | Groove cut so a stylus at cut SRA and cut VTA reproduces it; only tracing distortion from the ridge radius remains |
+| SRA error | Tilts the contact line (length L along the wall): forward skew w = L cos45 tan(error) |
+| VTA error | Tilts the stylus motion axis: a vertical excursion also moves the stylus forward by tan(error) x excursion (zero for pure lateral modulation) |
+| Contact | Rigid: the stylus rides the envelope of the wall under the contact line and ridge radius |
+| Coupling | Both walls solved together |
+
+Main results at 60 mm radius, 5 cm/s peak per wall, L = 38 um, r = 2.5 um, 2 deg SRA error: the SRA term grows with
+frequency and is independent of level; the VTA term is independent of frequency, proportional to level, and in
+quadrature with the SRA term.
+
+## Run locally
+
+```
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+## Deploy on Streamlit Community Cloud
+
+Repository with `app.py`, `requirements.txt`, `.streamlit/config.toml`, `README.md` and `LICENSE`; set the main
+file to `app.py`. `streamlit==1.40.2` is pinned.
+
+## Limits
+
+The stylus is rigid (no vinyl compliance), so the mismatch terms are upper bounds, particularly at low signal
+levels. The matched groove is assumed to be reproduced exactly at the cut angles. Levels are groove velocities per
+wall (peak), no RIAA unless selected. Signs: a positive error tilts the line top forward or moves the stylus
+forward as it rises. A stylus fixed to the cantilever changes SRA and VTA together (tick *rigid* in the sidebar).
+
+## License
+
+PolyForm Noncommercial License 1.0.0 (noncommercial use only), see `LICENSE`. The app header, footer, source file
+and the WAV files it writes (text tag) carry the notice.
+Required Notice: Copyright 2026 Erik (https://github.com/Balle-Clorin)

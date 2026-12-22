@@ -1,0 +1,1179 @@
+# -*- coding: utf-8 -*-
+"""
+app.py  --  Stylus rake (SRA) / VTA mismatch distortion simulator   (Streamlit)
+
+Rigid line-contact stylus (MicroRidge-like) riding a modulated 45/45 groove.
+The playback SRA and VTA can be set independently of the cutting angles, and the
+resulting harmonic and intermodulation distortion is computed numerically.
+
+Model (units: micrometres, seconds)
+  * Each groove wall is a plane 45 deg from vertical; its wall-normal displacement is m(x).
+    The groove is assumed to be cut so that a stylus at the cut SRA and cut VTA reproduces
+    it exactly, so any distortion at zero error is ordinary tracing distortion only.
+  * SRA error d = SRA - cut SRA tilts the contact line (length L along the wall slope):
+    a point at slope offset sigma sits at x-offset kappa*sigma, kappa = cos45*tan(d).
+  * VTA error e = VTA - cut VTA tilts the stylus motion axis: a vertical excursion Uz of the
+    stylus centre also moves it forward by tan(e)*Uz, Uz = -cos45*(pR + pL).  Pure lateral
+    (mono) modulation has Uz = 0, so VTA error has no first-order effect there.
+  * Across the ridge the stylus has radius r.  Being rigid it rides the envelope:
+        p = min over (sigma, eta) [ m(xc + tan(e)*Uz + eta + kappa*sigma) + h(eta) ],
+        h(eta) = r - sqrt(r^2 - eta^2).
+  * Both walls are solved together (fixed-point iteration for Uz).
+
+License: PolyForm Noncommercial License 1.0.0 -- noncommercial use only.
+         https://polyformproject.org/licenses/noncommercial/1.0.0   (full text in LICENSE)
+Required Notice: Copyright 2026 Erik (https://github.com/Balle-Clorin)
+"""
+from pathlib import Path
+import io
+
+import streamlit as st
+
+# ----------------------------------------------------------------------------- page header first
+# The header is drawn before the numerical libraries are imported, so a slow first import on a
+# fresh server (e.g. matplotlib building its font cache) never leaves a blank page.
+SCRIPT_NAME = Path(__file__).name
+REV = 11
+APP_TITLE = "Stylus SRA / VTA mismatch distortion simulator"
+LICENSE_TEXT = ("Licensed under the [PolyForm Noncommercial License 1.0.0]"
+                "(https://polyformproject.org/licenses/noncommercial/1.0.0) \u2013 noncommercial use only.  "
+                "Copyright 2026 Erik ([Balle-Clorin](https://github.com/Balle-Clorin)).")
+st.set_page_config(page_title=APP_TITLE, layout="wide")
+st.title(APP_TITLE)
+st.caption(f"{SCRIPT_NAME}  \u00b7  REV{REV}  \u00b7  rigid line-contact stylus on a 45/45 groove, "
+           f"independent SRA and VTA mismatch")
+_boot = st.empty()
+_boot.info("Loading numerical libraries (the first start on a fresh server can take a minute)...")
+
+import numpy as np
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.ticker import FixedLocator, FixedFormatter
+from scipy.signal import resample_poly, firwin
+_boot.empty()
+
+# ----------------------------------------------------------------------------- constants
+BASE_FONT = 13
+BG, FG, GRID_C = "#1e1e1e", "#e6e6e6", "#4a4a4a"
+C_MATCH, C_NOW, C_SRA, C_VTA = "#8a8f98", "#ff7f50", "#5bc0eb", "#9bc53d"
+C45 = float(np.cos(np.pi / 4))
+CM = 10_000.0                                   # 1 cm/s in um/s
+F_SHOW_MAX = 25000.0                            # products above this are not tabulated or plotted
+
+USER_GUIDE = """
+**What it does**  
+Simulates a rigid line-contact stylus on a modulated 45/45 groove and computes the distortion caused by a
+playback **SRA** (stylus rake angle) and **VTA** that differ from the cutting angles.
+
+**How to use**
+1. *Record and stylus*: groove radius, speed, contact line length L, ridge radius r, groove depth.
+2. *Cutting angles*: the reference angles the groove was cut for (default SRA 92°, VTA 20°).
+3. *Playback angles*: set SRA and VTA with the slider or by typing the exact value (0.05° steps) in the number box above it; the two stay in sync. Tick *rigid* if the stylus is fixed to the cantilever, so VTA error follows SRA error.
+4. *Signal*: mono lateral, right channel only (stereo-like) or vertical.
+5. Tabs: **Single tone** (harmonics), **Two-tone IMD** (presets, output FFT, sidebands), **Sweeps** (vs frequency, SRA x VTA map), **WAV distortion generator**, **Geometry and notes**.
+6. *Resolution*: Fast for exploring, Normal or Fine for final numbers.
+
+**Method**
+- Each groove wall has a wall-normal displacement m(x). Test tones are sine waves set by peak groove velocity per wall (flat, no RIAA unless selected).
+- At each instant the stylus sits at the lowest point it can reach without penetrating the wall, minimised over the whole contact line (length L) and the ridge radius r. This is a numerical geometry calculation, not a formula applied to sine waves.
+- **SRA error** tilts the contact line: forward skew w = L cos45° tan(error).
+- **VTA error** tilts the stylus motion axis: a vertical excursion also moves the stylus forward by tan(error) x excursion.
+- Both walls are solved together. SRA and VTA act inside the same contact calculation; they are not added afterwards.
+- The simulated stylus path is FFT'd to get harmonics and IM sidebands. For two tones, the interaction is (both tones) minus (each tone alone), which separates sidebands from the low tone's own harmonics.
+- Error 0 / 0 is the *matched* case: only tracing distortion from the ridge radius. Compare against it.
+
+**Reading the results**
+- **SRA term**: grows with frequency, nearly independent of level.
+- **VTA term**: independent of frequency, grows with level, and exists only for vertical signal content. In mono lateral mode, VTA alone has no effect; use *rigid* and vary SRA instead.
+- **Units**: every result is given in dB (20 log10 of the amplitude ratio) and as a percentage of the fundamental (or of the f2 carrier): -20 dB = 10 %, -40 dB = 1 %, -60 dB = 0.1 %.
+- **Even-order products** (HD2, f2 ± f1) cancel in a mono L+R sum.
+- SRA and tracing add in phase; the VTA term is in quadrature (adds as RMS).
+
+**WAV distortion generator**
+- Upload a WAV (or use a test signal), press *Generate*: the distortion that the sidebar SRA/VTA errors cause is added to the file. Play the original and the result in the page, download the result and a distortion-only file (optional gain, for listening to what was added).
+- The file is the ideal playback signal. Its level is converted to groove velocity (RIAA recording curve if the file is RIAA-equalised, otherwise flat; *0 dBFS at 1 kHz = x cm/s peak per wall* sets the scale) and integrated to wall displacement. Left channel drives the left wall, right the right wall; a mono file gives a mono lateral groove.
+- The stylus path is computed on both walls together at roughly 10 to 30 times the sample rate. The contact calculation reduces exactly to a 1-D envelope: SRA error gives the ridge a flat bottom of width w = L cos45° tan(error), VTA error shifts the position by tan(error) x vertical stylus motion. It reproduces the harmonic results of the other tabs (checked against the 2-D solver to within 0.05 dB for HD2).
+- The stylus path difference (current angles minus matched angles, or minus an ideal stylus in *full* mode) is differentiated back to a signal and added to the original, so only the distortion is processed.
+- The modulation type of the file is detected (identical channels = mono lateral, opposite channels = vertical, otherwise stereo). By default the output keeps it: a mono file stays L = R and a vertical file stays out of phase, so the even-order products (which have opposite sign in the two channels) drop out. Choose *As played by a stereo cartridge* to keep both channels' own distortion.
+- Output is groove velocity (what a magnetic cartridge delivers), so HD2 is 6 dB and HD3 9.5 dB higher than the displacement figures in the Single tone tab. Even-order products have opposite sign in the two channels and cancel in a mono L+R sum.
+- The SRA effect is a phase modulation of high frequencies by the slope of the low frequencies (the contact switches between the two ends of the line), so it appears as sidebands around treble content rather than as simple harmonics.
+- The downloaded WAV files carry a text tag (software name and revision, and the PolyForm Noncommercial notice for the software; the audio itself is not claimed).
+- Up to 60 s is processed at a time (choose start and length). *Fast/Normal/Fine* set the spatial sampling of the stylus model.
+
+**Why SRA error matters much more than VTA error**
+- An SRA error tilts the whole contact line, so its bottom end sits w = L cos45° tan(error) ahead of the top end (0.94 µm for L = 38 µm and 2°). This offset is fixed, whatever the modulation amplitude, and it is a real fraction of a groove wavelength at high frequency (about 21 µm at 10 kHz, 60 mm radius).
+- A VTA error shifts the stylus only by (vertical excursion) x tan(error). At 5 cm/s and 10 kHz the excursion is about 0.8 µm, so the shift is about 0.03 µm, roughly 30 times smaller than the SRA skew.
+- Example (10 kHz, 5 cm/s, L = 38 µm, 2° error): the SRA term adds about 6 % HD2 on top of 4.4 % tracing distortion; the VTA term adds about 0.3 % (right channel only) to 0.6 % (vertical), and nothing in mono lateral.
+- The two scale differently: SRA is level-independent and grows with frequency; VTA is frequency-independent and grows with level. At 5 cm/s they are about equal near 0.5 kHz and SRA dominates above. At high level on vertical or single-channel modulation VTA matters more.
+- On a rigid stylus a VTA change at the arm also changes SRA by the same angle, so the audible "VTA effect" is mostly the SRA effect (tick *rigid*).
+- Not modelled: cutter pinch effect, crosstalk, vinyl compliance. These can make real VTA sensitivity larger than shown here.
+
+**Limits**
+Rigid stylus (no vinyl compliance), so mismatch terms are upper bounds. The groove is assumed cut so the cut angles reproduce it exactly; cutter and pinch-effect geometry, crosstalk and L/R timing are not modelled. Not checked against measurements.
+"""
+RES = {"Fast": dict(N=1024, S=25, E=61, spp=20),
+       "Normal": dict(N=2048, S=41, E=97, spp=32),
+       "Fine": dict(N=4096, S=61, E=129, spp=48)}
+MODES = {"Mono lateral (walls in antiphase)": "lateral",
+         "Right channel only": "right",
+         "Vertical (walls in phase)": "vertical"}
+PRESETS = {"400 Hz + 4 kHz, LF +12 dB (flat)": (400.0, 4000.0, 12.0, 1.0, "Flat"),
+           "SMPTE 60 Hz + 7 kHz, 4:1 (flat velocity)": (60.0, 7000.0, 12.04, 1.25, "Flat"),
+           "CCIF 19 kHz + 20 kHz, equal": (19000.0, 20000.0, 0.0, 2.5, "Flat"),
+           "Custom": (400.0, 4000.0, 12.0, 1.0, "Flat")}
+
+plt.rcParams.update({
+    "font.size": BASE_FONT, "figure.facecolor": BG, "axes.facecolor": BG, "savefig.facecolor": BG,
+    "axes.edgecolor": FG, "axes.labelcolor": FG, "text.color": FG, "xtick.color": FG,
+    "ytick.color": FG, "grid.color": GRID_C, "axes.grid": True, "grid.alpha": 0.6,
+    "legend.facecolor": "#2a2a2a", "legend.edgecolor": GRID_C})
+
+
+# ----------------------------------------------------------------------------- engine
+def wall_fn(tones, vrec):
+    """tones: tuple of (freq_Hz, peak_velocity_um_per_s) -> wall displacement function m(x)."""
+    ks = [2 * np.pi * f / vrec for f, _ in tones]
+    As = [v / (2 * np.pi * f) for f, v in tones]
+
+    def m(x):
+        out = np.zeros_like(x)
+        for k, A in zip(ks, As):
+            out += A * np.sin(k * x)
+        return out
+    return m
+
+
+def walls(mode, m):
+    zero = lambda x: np.zeros_like(x)
+    return {"lateral": (m, lambda x: -m(x)), "vertical": (m, m), "right": (m, zero)}[mode]
+
+
+def contact(xs, m, kappa, L, r, S, E, emax=2.4, chunk=256):
+    """Stylus position along the wall normal for stylus-centre positions xs (array)."""
+    S = 1 if kappa == 0 else S
+    sig = np.linspace(-L / 2, L / 2, S)
+    eta = np.linspace(-emax, emax, E)
+    h = r - np.sqrt(r * r - eta ** 2)
+    out = np.empty_like(xs)
+    for i in range(0, len(xs), chunk):
+        x = xs[i:i + chunk]
+        v = m(x[:, None, None] + eta[None, None, :] + kappa * sig[None, :, None]) + h
+        j = np.clip(np.argmin(v, axis=2), 1, E - 2)[..., None]
+        v0 = np.take_along_axis(v, j, 2)[..., 0]
+        vm = np.take_along_axis(v, j - 1, 2)[..., 0]
+        vp = np.take_along_axis(v, j + 1, 2)[..., 0]
+        den = vp + vm - 2 * v0
+        ok = den > 1e-12
+        vmin = np.where(ok, v0 - (vp - vm) ** 2 / (8 * np.where(ok, den, 1)), v0)
+        out[i:i + chunk] = vmin.min(axis=1)
+    return out
+
+
+def solve(xc, mR, mL, d_deg, e_deg, L, r, S, E, mode):
+    kappa = C45 * np.tan(np.radians(d_deg))
+    tv = np.tan(np.radians(e_deg))
+    pR = np.zeros_like(xc)
+    pL = np.zeros_like(xc)
+    for _ in range(3 if (tv != 0 and mode != "lateral") else 1):
+        shift = tv * (-C45 * (pR + pL))
+        pR, pL = (contact(xc + shift, mR, kappa, L, r, S, E),
+                  contact(xc + shift, mL, kappa, L, r, S, E))
+    return pR, pL
+
+
+def spec(p):
+    return np.abs(np.fft.rfft(p - p.mean())) / len(p) * 2
+
+
+def cspec(p):
+    return np.fft.rfft(p - p.mean()) / len(p) * 2
+
+
+def db(x, ref):
+    return 20 * np.log10(max(float(x), 1e-12) / max(float(ref), 1e-12))
+
+
+def pct_of(db_val):
+    """Amplitude ratio in percent for a level in dB (20 dB = 10x, so -20 dB = 10 %, -40 dB = 1 %)."""
+    return 100.0 * 10.0 ** (float(db_val) / 20.0)
+
+
+def round3(x):
+    return float(f"{x:.3g}")
+
+
+def both(db_val, nd=1):
+    """'-38.3 dB (1.22 %)'"""
+    return f"{db_val:.{nd}f} dB ({pct_of(db_val):.3g} %)"
+
+
+def both_pct(p):
+    """'1.22 % (-38.3 dB)' from a percentage."""
+    return f"{p:.3g} % ({20 * np.log10(max(p, 1e-9) / 100.0):.1f} dB)"
+
+
+def angle_input(label, key, cut, span_lo=8.0, span_hi=8.0):
+    """Slider for quick moves plus a number box for exact values; both edit the same stored angle."""
+    ss = st.session_state
+    if key not in ss:
+        ss[key] = float(cut)
+
+    def from_slider():
+        ss[key] = float(ss[key + "_s"])
+
+    def from_box():
+        ss[key] = float(ss[key + "_n"])
+
+    ss[key + "_n"] = float(min(max(ss[key], cut - 30.0), cut + 30.0))
+    ss[key + "_s"] = float(min(max(ss[key], cut - span_lo), cut + span_hi))
+    st.number_input(label + " (type exact value)", float(cut) - 30.0, float(cut) + 30.0, step=0.05, format="%.2f",
+                    key=key + "_n", on_change=from_box)
+    st.slider(label + " (slider)", float(cut) - span_lo, float(cut) + span_hi, step=0.1,
+              key=key + "_s", on_change=from_slider)
+    return float(ss[key])
+
+
+def pow2ceil(n):
+    return 1 << int(np.ceil(np.log2(max(n, 2))))
+
+
+def riaa_cut_gain(f):
+    """Groove velocity for equal electrical level (RIAA recording curve), re 1 kHz."""
+    def mag(ff):
+        w = 2 * np.pi * ff
+        return np.sqrt(1 + (w * 75e-6) ** 2) * np.sqrt(1 + (w * 3180e-6) ** 2) / np.sqrt(1 + (w * 318e-6) ** 2)
+    return mag(f) / mag(1000.0)
+
+
+def out_weight(fr, F2, kind, riaa):
+    """Relative output weighting vs frequency, normalised to 1 at f2.
+    Velocity: magnetic cartridge output is proportional to groove velocity.
+    RIAA: levels were specified electrically, so the output passes the RIAA playback curve."""
+    w = np.ones_like(fr, dtype=float)
+    if kind.startswith("Velocity"):
+        w = w * fr / F2
+    if riaa:
+        w = w * riaa_cut_gain(F2) / riaa_cut_gain(np.maximum(fr, 1.0))
+    return w
+
+
+WAV_TAGS = {"ISFT": f"{SCRIPT_NAME} REV{REV}",
+            "ICMT": "Simulated SRA/VTA distortion (model result). Software licensed under PolyForm Noncommercial "
+                    "License 1.0.0, noncommercial use only. https://github.com/Balle-Clorin/vta-sra-simulation"}
+
+
+# ----------------------------------------------------------------------------- WAV distortion generator
+# The contact calculation collapses to one dimension.  With contact-line skew w = L cos45 tan(SRA error) and ridge
+# profile h(eta), the minimum over (sigma, eta) of m(x + eta + kappa sigma) + h(eta) equals the minimum over one
+# shift u of m(x + u) + H(u), where H(u) = h(max(|u| - w/2, 0)) is a ridge with a flat bottom of width w.
+# So the stylus path is a grey-scale erosion of the wall, and VTA error only shifts its argument by tan(e) * Uz.
+def wall_profile(w, r, dx, emax=2.4):
+    kmax = int(np.floor((0.5 * abs(w) + emax) / dx))
+    ks = np.arange(-kmax, kmax + 1)
+    eta = np.maximum(np.abs(ks * dx) - 0.5 * abs(w), 0.0)
+    return ks, r - np.sqrt(r * r - eta ** 2)
+
+
+def erode(m, dx, w, r):
+    """Stylus path along the wall normal for a wall sampled at spacing dx [um]."""
+    ks, H = wall_profile(w, r, dx)
+    kmax = int(ks[-1])
+    n = len(m)
+    mp = np.pad(m, kmax + 1, mode="edge")
+    base = kmax + 1
+    best = np.full(n, np.inf)
+    bi = np.zeros(n, dtype=np.int64)
+    for i, k in enumerate(ks):
+        v = mp[base + k: base + k + n] + H[i]
+        better = v < best
+        best = np.where(better, v, best)
+        bi = np.where(better, i, bi)
+    bi = np.clip(bi, 1, len(ks) - 2)
+    pos = np.arange(n) + base + ks[bi]
+    v0 = mp[pos] + H[bi]
+    vm = mp[pos - 1] + H[bi - 1]
+    vp = mp[pos + 1] + H[bi + 1]
+    den = vp + vm - 2 * v0
+    ok = den > 1e-12
+    refined = v0 - (vp - vm) ** 2 / (8 * np.where(ok, den, 1.0))
+    return np.minimum(np.where(ok, refined, v0), best)
+
+
+def shifted(P, t_samples):
+    """P evaluated at (n + t_samples) with 4-point Lagrange interpolation."""
+    n = len(P)
+    pos = np.arange(n) + t_samples
+    i0 = np.floor(pos).astype(np.int64)
+    f = pos - i0
+    g = lambda j: P[np.clip(i0 + j, 0, n - 1)]
+    return (-f * (f - 1) * (f - 2) / 6 * g(-1) + (f + 1) * (f - 1) * (f - 2) / 2 * g(0)
+            - (f + 1) * f * (f - 2) / 2 * g(1) + (f + 1) * f * (f - 1) / 6 * g(2))
+
+
+def stylus_path(mR, mL, dx, d_deg, e_deg, L, r):
+    """Both walls solved together; VTA error couples them through the vertical stylus motion."""
+    w = L * C45 * np.tan(np.radians(d_deg))
+    tv = np.tan(np.radians(e_deg))
+    P0R, P0L = erode(mR, dx, w, r), erode(mL, dx, w, r)
+    pR, pL = P0R, P0L
+    if tv != 0.0:
+        for _ in range(2):
+            t = tv * (-C45) * (pR + pL) / dx
+            pR, pL = shifted(P0R, t), shifted(P0L, t)
+    return pR, pL
+
+
+def wav_parse(b):
+    """Minimal RIFF/WAVE reader: returns dict(fs, ch, bits, fmt, off, nframes)."""
+    import struct
+    if len(b) < 44 or b[:4] != b"RIFF" or b[8:12] != b"WAVE":
+        raise ValueError("Not a RIFF/WAVE file (RF64 and other containers are not supported).")
+    pos, fmt = 12, None
+    while pos + 8 <= len(b):
+        cid, size = b[pos:pos + 4], struct.unpack("<I", b[pos + 4:pos + 8])[0]
+        body = pos + 8
+        if cid == b"fmt ":
+            tag, ch, fs, _, _, bits = struct.unpack("<HHIIHH", b[body:body + 16])
+            if tag == 0xFFFE and size >= 26:
+                tag = struct.unpack("<H", b[body + 24:body + 26])[0]
+            fmt = (tag, ch, fs, bits)
+        elif cid == b"data":
+            if fmt is None:
+                raise ValueError("data chunk before fmt chunk")
+            tag, ch, fs, bits = fmt
+            size = min(size, len(b) - body)
+            if tag not in (1, 3) or bits not in (8, 16, 24, 32, 64) or (tag == 3 and bits not in (32, 64)):
+                raise ValueError(f"Unsupported WAV format (tag {tag}, {bits} bit). Use PCM or float WAV.")
+            return dict(fs=fs, ch=ch, bits=bits, tag=tag, off=body, nframes=size // (ch * bits // 8))
+        pos = body + size + (size & 1)
+    raise ValueError("No audio data found.")
+
+
+def wav_segment(b, info, start, n):
+    """Frames [start, start+n) as float64 array (n, channels), full scale = 1."""
+    ch, bits, tag = info["ch"], info["bits"], info["tag"]
+    bps = bits // 8
+    a = info["off"] + start * ch * bps
+    raw = b[a:a + n * ch * bps]
+    nf = len(raw) // (ch * bps)
+    raw = raw[:nf * ch * bps]
+    if tag == 3:
+        x = np.frombuffer(raw, "<f4" if bits == 32 else "<f8").astype(np.float64)
+    elif bits == 8:
+        x = (np.frombuffer(raw, np.uint8).astype(np.float64) - 128.0) / 128.0
+    elif bits == 16:
+        x = np.frombuffer(raw, "<i2").astype(np.float64) / 32768.0
+    elif bits == 24:
+        u = np.frombuffer(raw, np.uint8).reshape(-1, 3).astype(np.int32)
+        v = u[:, 0] | (u[:, 1] << 8) | (u[:, 2] << 16)
+        x = np.where(v >= 1 << 23, v - (1 << 24), v).astype(np.float64) / 8388608.0
+    else:
+        x = np.frombuffer(raw, "<i4").astype(np.float64) / 2147483648.0
+    return x.reshape(nf, ch)
+
+
+def wav_bytes(x, fs, kind="24-bit PCM", rng=None, tags=None):
+    """x: (n, 2) float array, full scale = 1.  Returns a WAV file as bytes."""
+    import struct
+    n, ch = x.shape
+    if kind == "32-bit float":
+        data, bits, tag = x.astype("<f4").tobytes(), 32, 3
+    elif kind == "16-bit PCM":
+        rng = rng or np.random.default_rng(1)
+        dith = (rng.random(x.shape) - rng.random(x.shape)) / 32768.0          # TPDF dither
+        data = np.clip(np.round((x + dith) * 32767.0), -32768, 32767).astype("<i2").tobytes()
+        bits, tag = 16, 1
+    else:
+        q = np.clip(np.round(x * 8388607.0), -8388608, 8388607).astype("<i4")
+        data = q.view(np.uint8).reshape(-1, 4)[:, :3].tobytes()
+        bits, tag = 24, 1
+    fmt = struct.pack("<HHIIHH", tag, ch, fs, fs * ch * bits // 8, ch * bits // 8, bits)
+    extra = b"fact" + struct.pack("<II", 4, n) if tag == 3 else b""
+    info = b""
+    for k_, v_ in (tags or {}).items():                                   # RIFF LIST/INFO text tags
+        t_ = v_.encode("latin-1", "replace") + b"\0"
+        info += k_.encode("ascii") + struct.pack("<I", len(t_)) + t_ + (b"\0" if len(t_) & 1 else b"")
+    lst = b"LIST" + struct.pack("<I", 4 + len(info)) + b"INFO" + info if info else b""
+    body = (b"WAVE" + b"fmt " + struct.pack("<I", 16) + fmt + extra + b"data" + struct.pack("<I", len(data)) + data
+            + (b"\0" if len(data) & 1 else b"") + lst)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def aa_filter(K):
+    """Resampling filter, flat to about 20 kHz at 44.1 kHz (the scipy default loses 1.5 dB there)."""
+    return firwin(80 * K + 1, 0.985 / K, window=("kaiser", 9.0))
+
+
+def generate_distortion(x, fs, d_deg, e_deg, L, r, vrec, fs_cms, riaa, quality, full, progress=None):
+    """x: (n, 2) audio, columns L, R, full scale = 1.  Returns the added distortion signal, same shape.
+
+    The input is taken as the ideal playback signal.  It is converted to groove velocity (RIAA recording curve
+    if riaa, flat otherwise; 0 dBFS at 1 kHz = fs_cms cm/s peak per wall), integrated to wall displacement,
+    run through the stylus model, and the stylus-path difference (against matched geometry, or against an
+    ideal stylus if full) is converted back to the signal domain."""
+    n = x.shape[0]
+    nfft = pow2ceil(n + 8192)
+    fr = np.fft.rfftfreq(nfft, 1.0 / fs)
+    om = 2j * np.pi * fr
+    G = riaa_cut_gain(fr) if riaa else np.ones_like(fr)
+    scale = fs_cms * CM                                                   # um/s per unit signal at 1 kHz
+    hp = 2 * np.pi * 10.0                                                  # 10 Hz subsonic filter on displacement
+    Hd = om / (om + hp) ** 2
+    disp = np.fft.irfft(np.fft.rfft(x, nfft, axis=0) * (scale * G * Hd)[:, None], nfft, axis=0)[:n]
+    dx_target = {"Fast": 0.45, "Normal": 0.3, "Fine": 0.15}[quality]
+    K = int(max(2, np.ceil(vrec / (fs * dx_target))))
+    dx = vrec / (fs * K)
+    hf = aa_filter(K)
+    B, M = 16384, 768
+    dp = np.zeros((n, 2))
+    nb = int(np.ceil(n / B))
+    for ib in range(nb):
+        i0, i1 = ib * B, min(n, (ib + 1) * B)
+        a, b2 = max(0, i0 - M), min(n, i1 + M)
+        padl, padr = M - (i0 - a), M - (b2 - i1)
+        seg = np.pad(disp[a:b2], ((padl, padr), (0, 0)), mode="edge")
+        mR = resample_poly(seg[:, 1], K, 1, window=hf)                                # right wall   mR = +dR
+        mL = -resample_poly(seg[:, 0], K, 1, window=hf)                               # left wall    mL = -dL
+        pR, pL = stylus_path(mR, mL, dx, d_deg, e_deg, L, r)
+        if full:
+            qR, qL = mR, mL
+        else:
+            qR, qL = stylus_path(mR, mL, dx, 0.0, 0.0, L, r)
+        dR = resample_poly(pR - qR, 1, K, window=hf)
+        dL = -resample_poly(pL - qL, 1, K, window=hf)
+        dp[i0:i1, 1] = dR[M:M + (i1 - i0)]
+        dp[i0:i1, 0] = dL[M:M + (i1 - i0)]
+        if progress:
+            progress((ib + 1) / nb)
+    out = np.fft.irfft(np.fft.rfft(dp, nfft, axis=0) * (om / (scale * G))[:, None], nfft, axis=0)[:n]
+    return out, dict(K=K, dx=dx)
+
+
+def modulation_type(x):
+    """Classify a stereo file: identical channels = mono (lateral), opposite channels = vertical, else stereo."""
+    m, sd = 0.5 * (x[:, 0] + x[:, 1]), 0.5 * (x[:, 0] - x[:, 1])
+    rm, rs = float(np.sqrt(np.mean(m ** 2))), float(np.sqrt(np.mean(sd ** 2)))
+    if rm < 1e-9 and rs < 1e-9:
+        return "silent", 0.0
+    ratio = 20 * np.log10(max(rs, 1e-12) / max(rm, 1e-12))
+    return ("mono" if ratio < -40 else "vertical" if ratio > 40 else "stereo"), float(ratio)
+
+
+MOD_LABEL = {"mono": "Mono (lateral)", "vertical": "Vertical (out of phase)", "stereo": "Stereo", "silent": "Silent"}
+
+
+def spectrum_dbfs(x, fs, nfft=16384):
+    """Averaged Hann spectrum in dBFS (a full-scale sine reads 0 dB)."""
+    w = np.hanning(nfft)
+    hop = nfft // 2
+    acc, cnt = np.zeros(nfft // 2 + 1), 0
+    for i in range(0, max(len(x) - nfft, 0) + 1, hop):
+        acc += np.abs(np.fft.rfft(x[i:i + nfft] * w)) ** 2
+        cnt += 1
+    amp = np.sqrt(acc / max(cnt, 1)) * 2.0 / w.sum()
+    return np.fft.rfftfreq(nfft, 1.0 / fs), 20 * np.log10(np.maximum(amp, 1e-12))
+
+
+@st.cache_data(show_spinner=False, max_entries=256)
+def run_single(f, vpk, mode, d, e, L, r, vrec, res):
+    cfg = RES[res]
+    N = cfg["N"]
+    n = N // 32                                   # coherent cycles in the window
+    xc = vrec * (n / f) * np.arange(N) / N
+    mR, mL = walls(mode, wall_fn(((f, vpk),), vrec))
+    pR, pL = solve(xc, mR, mL, d, e, L, r, cfg["S"], cfg["E"], mode)
+    sR, sLat, sVert = spec(pR), spec(pR - pL), spec(pR + pL)
+    ref_lat = max(sLat[n], sVert[n])
+    return dict(fund_db=db(sR[n], vpk / (2 * np.pi * f)),
+                harm=np.array([db(sR[k * n], sR[n]) for k in range(2, 7)]),
+                sum_hd2=db(sLat[2 * n], ref_lat), diff_hd2=db(sVert[2 * n], ref_lat))
+
+
+def fmt_product(m, n):
+    terms = [(c, nm) for c, nm in ((n, "f2"), (m, "f1")) if c != 0]
+    terms.sort(key=lambda t: -t[0])
+    s = ""
+    for i, (c, nm) in enumerate(terms):
+        a = abs(c)
+        body = (str(a) if a != 1 else "") + nm
+        s += (("+" if c > 0 else "\u2212") if (i > 0 or c < 0) else "") + body
+    return s
+
+
+def label_product(f, F1, F2, tol):
+    best = None
+    for m in range(-6, 7):
+        for n in range(-6, 7):
+            if (m == 0 and n == 0) or abs(m) + abs(n) > 8:
+                continue
+            if abs(m * F1 + n * F2 - f) < tol:
+                o = abs(m) + abs(n)
+                if best is None or o < best[0]:
+                    best = (o, m, n)
+    return fmt_product(best[1], best[2]) if best else "?"
+
+
+@st.cache_data(show_spinner=False, max_entries=64)
+def run_twotone(f1, f2, v1, v2, mode, d, e, L, r, vrec, res):
+    """Two tones f1 < f2 (snapped to coherent bins).  Interaction = both - (f1 alone) - (f2 alone),
+    so products that coincide with harmonics of a single tone (e.g. 400 Hz / 4 kHz) are separated."""
+    cfg = RES[res]
+    cyc = int(np.clip(round(40.0 / (f2 / f1)), 1, 64))
+    T = cyc / f1
+    b1 = cyc
+    b2 = max(int(round(f2 * T)), b1 + 1)
+    F1, F2 = b1 / T, b2 / T
+    N = int(np.clip(pow2ceil(cfg["spp"] * b2), 1024, 8192))
+    xc = vrec * T * np.arange(N) / N
+    sp = {}
+    for key, tn in (("both", ((F1, v1), (F2, v2))), ("f1", ((F1, v1),)), ("f2", ((F2, v2),))):
+        mR, mL = walls(mode, wall_fn(tn, vrec))
+        pR, pL = solve(xc, mR, mL, d, e, L, r, cfg["S"], cfg["E"], mode)
+        sp[key] = {"ch": cspec(pR), "mono": cspec(pR - pL)}
+    out = dict(F1=F1, F2=F2, b1=b1, b2=b2, N=N, T=T, freqs=np.arange(N // 2 + 1) / T)
+    for nm in ("ch", "mono"):
+        inter = np.abs(sp["both"][nm] - sp["f1"][nm] - sp["f2"][nm])
+        car = max(np.abs(sp["f2"][nm][b2]), 1e-12)
+        out["amp_" + nm] = inter / car
+        out["spec_" + nm] = np.abs(sp["both"][nm])
+        out["car_" + nm] = car
+        sb = []
+        for k in (1, 2, 3):
+            lo, hi = b2 - k * b1, b2 + k * b1
+            sb.append(100 * ((inter[lo] if lo > 0 else 0) + (inter[hi] if hi < len(inter) else 0)) / car)
+        out["sb_" + nm] = sb
+    return out
+
+
+def top_lines(res_now, res_ref, n_lines=10, floor_db=-100.0):
+    amp = res_now["amp_ch"].copy()
+    amp[0] = 0
+    amp[res_now["freqs"] > F_SHOW_MAX] = 0
+    idx = np.argsort(amp)[::-1][:n_lines]
+    tol = 0.25 / res_now["T"]
+    rows = []
+    for i in sorted(idx, key=lambda k: -amp[k]):
+        a = db(amp[i], 1.0)
+        if a < floor_db:
+            continue
+        f = res_now["freqs"][i]
+        rows.append({"Product": label_product(f, res_now["F1"], res_now["F2"], tol),
+                     "Freq [Hz]": round(float(f), 1),
+                     "Now (re f2)": both(a),
+                     "Matched (re f2)": both(db(res_ref["amp_ch"][i], 1.0))})
+    return rows
+
+
+# ----------------------------------------------------------------------------- plotting helpers
+def finish(fig, ax, note):
+    ax.text(0.02, 0.03, note, transform=ax.transAxes, va="bottom", ha="left",
+            fontsize=BASE_FONT - 3, color=FG,
+            bbox=dict(boxstyle="round,pad=0.35", fc="#2a2a2a", ec=GRID_C, alpha=0.92))
+    fig.text(0.995, 0.005, f"{SCRIPT_NAME}  REV{REV}", ha="right", va="bottom",
+             fontsize=BASE_FONT - 4, color="#8a8a8a")
+    fig.tight_layout(rect=(0, 0.02, 1, 1))
+
+
+def add_pct_axis(ax, label="Amplitude ratio [%]"):
+    """Right-hand axis in percent for a dB axis (decade ticks, fixed locator/formatter)."""
+    lo, hi = ax.get_ylim()
+    ticks = [10.0 ** k for k in range(-6, 5) if lo <= 20 * np.log10(10.0 ** k / 100.0) <= hi]
+    if not ticks:
+        return
+    sec = ax.secondary_yaxis("right", functions=(
+        lambda y: 100.0 * 10 ** (np.asarray(y, float) / 20.0),
+        lambda p: 20 * np.log10(np.maximum(np.asarray(p, float), 1e-12) / 100.0)))
+    sec.yaxis.set_major_locator(FixedLocator(ticks))
+    sec.yaxis.set_major_formatter(FixedFormatter([f"{t:g} %" for t in ticks]))
+    sec.yaxis.set_minor_locator(FixedLocator([]))
+    sec.set_ylabel(label)
+
+
+def show(fig):
+    st.pyplot(fig, use_container_width=True)
+    plt.close(fig)
+
+
+def csv_bytes(header, rows):
+    buf = io.StringIO()
+    buf.write(",".join(header) + "\n")
+    for r_ in rows:
+        buf.write(",".join(str(x) for x in r_) + "\n")
+    return buf.getvalue().encode("utf-8")
+
+
+def log_freq_axis(ax, fmin, fmax):
+    ticks = [t for t in (100, 200, 500, 1000, 2000, 5000, 10000, 20000) if fmin * 0.9 <= t <= fmax * 1.1]
+    ax.set_xscale("log")
+    ax.set_xlim(fmin * 0.85, fmax * 1.15)
+    ax.xaxis.set_major_locator(FixedLocator(ticks))
+    ax.xaxis.set_major_formatter(FixedFormatter([f"{t / 1000:g}k" if t >= 1000 else f"{t}" for t in ticks]))
+    ax.xaxis.set_minor_locator(FixedLocator([]))
+
+
+# ----------------------------------------------------------------------------- page
+with st.sidebar:
+    with st.expander("User guide: explanation and method", expanded=False):
+        st.markdown(USER_GUIDE)
+    st.header("Record and stylus")
+    rad = st.number_input("Groove radius [mm]", 50.0, 150.0, 60.0, 1.0)
+    rpm = st.selectbox("Speed [rpm]", [33.33, 45.0, 78.0], index=0)
+    vrec = 2 * np.pi * rad * 1000.0 * rpm / 60.0               # um/s
+    st.caption(f"Groove speed {vrec / 1e6:.3f} m/s")
+    L = st.number_input("Contact line length L [\u00b5m]", 4.0, 60.0, 38.0, 1.0)
+    r_t = st.number_input("Ridge radius r [\u00b5m]", 1.0, 3.0, 2.5, 0.1)
+    depth = st.number_input("Groove depth [\u00b5m]", 10.0, 60.0, 28.0, 1.0)
+    if L > depth / C45:
+        st.warning(f"L is longer than the groove wall ({depth / C45:.1f} \u00b5m).")
+
+    st.header("Cutting angles (reference)")
+    cut_sra = st.number_input("Cut SRA [\u00b0]", 80.0, 100.0, 92.0, 0.1)
+    cut_vta = st.number_input("Cut VTA [\u00b0]", 10.0, 30.0, 20.0, 0.1)
+
+    st.header("Playback angles")
+    sra = angle_input("Playback SRA [\u00b0]", "sra_val", float(cut_sra))
+    rigid = st.checkbox("Stylus rigid on cantilever (VTA error follows SRA error)", value=False)
+    if rigid:
+        vta = cut_vta + (sra - cut_sra)
+        st.caption(f"VTA = {vta:.1f}\u00b0")
+    else:
+        vta = angle_input("Playback VTA [\u00b0]", "vta_val", float(cut_vta), span_lo=8.0, span_hi=13.0)
+
+    st.header("Modulation")
+    mode_label = st.radio("Signal", list(MODES.keys()), index=0)
+    mode = MODES[mode_label]
+    res = st.selectbox("Resolution", list(RES.keys()), index=0,
+                       help="Fast is the default (about 3x quicker than Normal; the harmonic levels agree "
+                            "to a few tenths of a dB). Use Normal or Fine for final numbers.")
+
+d_err = float(sra - cut_sra)
+e_err = float(vta - cut_vta)
+vert_ext = L * C45
+skew_w = vert_ext * np.tan(np.radians(d_err))
+with st.sidebar:
+    st.markdown("---")
+    st.markdown(f"**SRA error** {d_err:+.1f}\u00b0  \n**VTA error** {e_err:+.1f}\u00b0  \n"
+                f"Contact line vertical extent {vert_ext:.1f} \u00b5m  \n"
+                f"Forward skew w = {skew_w:+.2f} \u00b5m")
+
+note_now = (f"SRA {sra:.1f}\u00b0 ({d_err:+.1f}\u00b0)  VTA {vta:.1f}\u00b0 ({e_err:+.1f}\u00b0)\n"
+            f"L={L:g} \u00b5m  r={r_t:g} \u00b5m  {mode}  R={rad:g} mm")
+
+tab1, tab2, tab3, tabw, tab4 = st.tabs(["Single tone", "Two-tone IMD", "Sweeps", "WAV distortion generator", "Geometry and notes"])
+
+# ----------------------------------------------------------------------------- tab 1
+with tab1:
+    c1, c2 = st.columns(2)
+    f_s = c1.number_input("Tone frequency [Hz]", 100.0, 20000.0, 10000.0, 100.0, key="f_s")
+    v_s = c2.number_input("Peak velocity per wall [cm/s]", 0.1, 15.0, 5.0, 0.5, key="v_s",
+                          help="Flat groove velocity (no RIAA weighting).")
+    with st.spinner("Simulating..."):
+        now = run_single(f_s, v_s * CM, mode, d_err, e_err, L, r_t, vrec, res)
+        ref = run_single(f_s, v_s * CM, mode, 0.0, 0.0, L, r_t, vrec, res)
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric(f"2nd harmonic ({pct_of(now['harm'][0]):.3g} %)", f"{now['harm'][0]:.1f} dB",
+              f"{now['harm'][0] - ref['harm'][0]:+.1f} dB vs matched ({pct_of(ref['harm'][0]):.3g} %)",
+              delta_color="inverse")
+    m2.metric(f"3rd harmonic ({pct_of(now['harm'][1]):.3g} %)", f"{now['harm'][1]:.1f} dB",
+              f"{now['harm'][1] - ref['harm'][1]:+.1f} dB vs matched ({pct_of(ref['harm'][1]):.3g} %)",
+              delta_color="inverse")
+    m3.metric(f"Fundamental ({pct_of(now['fund_db']):.4g} % of ideal)", f"{now['fund_db']:.2f} dB",
+              f"{now['fund_db'] - ref['fund_db']:+.2f} dB vs matched", delta_color="off")
+    m4.metric(f"2nd harm. in mono sum ({pct_of(max(now['sum_hd2'], -120)):.3g} %)",
+              f"{max(now['sum_hd2'], -120):.0f} dB",
+              help="Even-order products are common-mode in the two walls and cancel in a mono (L+R) sum. "
+                   "Floor -120 dB.")
+    fig, ax = plt.subplots(figsize=(9, 4.4))
+    k = np.arange(2, 7)
+    w = 0.38
+    ax.bar(k - w / 2, ref["harm"], w, color=C_MATCH, label="Matched (tracing only)")
+    ax.bar(k + w / 2, now["harm"], w, color=C_NOW, label="Current")
+    ax.set_xticks(k)
+    ax.set_xticklabels([f"H{i}" for i in k])
+    ax.set_ylim(-100, 0)
+    ax.set_ylabel("Level re fundamental [dB]")
+    ax.set_title(f"Harmonics of a {f_s:g} Hz tone at {v_s:g} cm/s peak")
+    ax.legend(loc="upper right")
+    add_pct_axis(ax, "Ratio to fundamental [%]")
+    finish(fig, ax, note_now)
+    show(fig)
+
+    thd_now = 10 * np.log10(np.sum(10 ** (now["harm"] / 10)))
+    thd_ref = 10 * np.log10(np.sum(10 ** (ref["harm"] / 10)))
+    trows = []
+    for i, nm in enumerate(["H2", "H3", "H4", "H5", "H6"]):
+        trows.append({"Component": nm, "Now [dB]": round(float(now["harm"][i]), 1),
+                      "Now [%]": round3(pct_of(now["harm"][i])),
+                      "Matched [dB]": round(float(ref["harm"][i]), 1), "Matched [%]": round3(pct_of(ref["harm"][i])),
+                      "Change [dB]": round(float(now["harm"][i] - ref["harm"][i]), 1)})
+    trows.append({"Component": "THD (H2-H6, rss)", "Now [dB]": round(float(thd_now), 1),
+                  "Now [%]": round3(pct_of(thd_now)), "Matched [dB]": round(float(thd_ref), 1),
+                  "Matched [%]": round3(pct_of(thd_ref)), "Change [dB]": round(float(thd_now - thd_ref), 1)})
+    trows.append({"Component": "Fundamental (re ideal wall)", "Now [dB]": round(float(now["fund_db"]), 2),
+                  "Now [%]": round3(pct_of(now["fund_db"])), "Matched [dB]": round(float(ref["fund_db"]), 2),
+                  "Matched [%]": round3(pct_of(ref["fund_db"])),
+                  "Change [dB]": round(float(now["fund_db"] - ref["fund_db"]), 2)})
+    if now["sum_hd2"] > -120:
+        trows.append({"Component": "H2 in mono L+R sum", "Now [dB]": round(float(now["sum_hd2"]), 1),
+                      "Now [%]": round3(pct_of(now["sum_hd2"])),
+                      "Matched [dB]": round(float(ref["sum_hd2"]), 1) if ref["sum_hd2"] > -120 else None,
+                      "Matched [%]": round3(pct_of(ref["sum_hd2"])) if ref["sum_hd2"] > -120 else None,
+                      "Change [dB]": None})
+    st.dataframe(trows, use_container_width=True, hide_index=True)
+    st.caption("dB = 20 log10(amplitude ratio); % = 100 x amplitude ratio to the fundamental "
+               "(-20 dB = 10 %, -40 dB = 1 %, -60 dB = 0.1 %). Harmonics are of the stylus displacement; a magnetic "
+               "cartridge outputs velocity, which raises HD2 by 6 dB and HD3 by 9.5 dB.")
+
+    # hand estimate (small-signal) next to the simulation
+    k_w = 2 * np.pi * f_s / vrec
+    hd2_sra = (4 / (3 * np.pi)) * k_w * abs(skew_w) / 2
+    uz = {"lateral": 0.0, "right": C45, "vertical": 2 * C45}[mode]
+    hd2_vta = (v_s * CM / vrec) * uz * abs(np.tan(np.radians(e_err))) / 2
+    hd2_tr = 10 ** (ref["harm"][0] / 20)
+    est = np.hypot(hd2_tr + hd2_sra, hd2_vta)
+    st.caption(f"Small-signal hand estimate of the 2nd harmonic: {20 * np.log10(max(est, 1e-9)):.1f} dB "
+               f"(tracing {20 * np.log10(max(hd2_tr, 1e-9)):.1f}, SRA term {20 * np.log10(max(hd2_sra, 1e-9)):.1f}, "
+               f"VTA term {20 * np.log10(max(hd2_vta, 1e-9)):.1f} dB; SRA and tracing add in phase, "
+               f"the VTA phase-modulation term is in quadrature).")
+
+# ----------------------------------------------------------------------------- tab 2
+with tab2:
+    pname = st.selectbox("Preset", list(PRESETS.keys()), index=0)
+    p_f1, p_f2, p_db, p_v, p_w = PRESETS[pname]
+    custom = pname == "Custom"
+    a1, a2, a3, a4, a5 = st.columns(5)
+    f1 = a1.number_input("Lower tone f1 [Hz]", 20.0, 20000.0, p_f1, 10.0, key=f"f1_{pname}")
+    f2 = a2.number_input("Upper tone f2 [Hz]", 100.0, 22000.0, p_f2, 10.0, key=f"f2_{pname}")
+    lf_db = a3.number_input("f1 level re f2 [dB]", -30.0, 30.0, p_db, 1.0, key=f"db_{pname}")
+    v_ref = a4.number_input("f2 peak velocity [cm/s]", 0.1, 10.0, p_v, 0.25, key=f"v2_{pname}")
+    weight = a5.selectbox("Level weighting", ["Flat", "RIAA"], index=0 if p_w == "Flat" else 1, key=f"w_{pname}",
+                          help="Flat: levels are groove velocities (no RIAA). RIAA: levels are electrical, "
+                               "groove velocity follows the RIAA recording curve (re 1 kHz).")
+    if f2 <= f1 * 1.01:
+        st.error("f2 must be at least 1% above f1.")
+    else:
+        g1 = riaa_cut_gain(f1) if weight == "RIAA" else 1.0
+        g2 = riaa_cut_gain(f2) if weight == "RIAA" else 1.0
+        v2_g = v_ref * g2 * CM
+        v1_g = v_ref * g2 * 10 ** (lf_db / 20) * (g1 / g2) * CM
+        st.caption(f"Groove velocity used: f1 {v1_g / CM:.2f} cm/s peak, f2 {v2_g / CM:.2f} cm/s peak "
+                   f"(slope ratio f1/f2 = {v1_g / v2_g:.2f}).")
+        sig2 = (f1, f2, v1_g, v2_g, mode, d_err, e_err, L, r_t, vrec, res)
+        if st.button("Run two-tone analysis", key="run2"):
+            with st.spinner("Simulating three runs (both tones, each alone)..."):
+                rn = run_twotone(*sig2)
+                rr = run_twotone(f1, f2, v1_g, v2_g, mode, 0.0, 0.0, L, r_t, vrec, res)
+            st.session_state["tt"] = dict(sig=sig2, now=rn, ref=rr, note=note_now, pname=pname, riaa=(weight == "RIAA"))
+        tt = st.session_state.get("tt")
+        if tt is None:
+            st.info("Press **Run two-tone analysis**.")
+        else:
+            if tt["sig"] != sig2:
+                st.warning("Showing the previous run; settings have changed since.")
+            rn, rr = tt["now"], tt["ref"]
+            st.caption(f"Analysis grid: f1 = {rn['F1']:.1f} Hz, f2 = {rn['F2']:.1f} Hz (snapped to coherent "
+                       f"bins), window {rn['T'] * 1000:.1f} ms, N = {rn['N']}, FFT bin spacing {1 / rn['T']:.0f} Hz.")
+            fz = rn["F2"] >= 3 * rn["F1"]
+
+            st.markdown("**Simulated output FFT**")
+            k0, k1, k2, k3, k4 = st.columns(5)
+            okind = k0.selectbox("Output", ["Velocity (magnetic cartridge)", "Groove displacement"], key="fft_kind")
+            chans = ["Channel (R)", "Mono sum (L+R)"] if mode == "lateral" else ["Channel (R)"]
+            chsel = k1.selectbox("Signal", chans, key="fft_ch")
+            fkey = f"{pname}_{int(f1)}_{int(f2)}"
+            lo_def = 0.0 if not fz else float(max(20.0, round(f1 / 2)))
+            lo = k2.number_input("From [Hz]", 0.0, 50000.0, lo_def, 50.0, key="fft_lo_" + fkey)
+            hi = k3.number_input("To [Hz]", 100.0, 100000.0, float(round(1.5 * f2, -2)), 100.0, key="fft_hi_" + fkey)
+            floor_db = k4.number_input("Floor [dB]", -160.0, -40.0, -100.0, 10.0, key="fft_fl")
+            key_ = "mono" if chsel.startswith("Mono") else "ch"
+            frq = rn["freqs"]
+            sel = (frq >= lo) & (frq <= hi) & (frq > 0)
+            if not sel.any():
+                st.warning("No FFT bins in that range.")
+            else:
+                w_ = out_weight(frq, rn["F2"], okind, tt["riaa"])
+                y_ref = 20 * np.log10(np.maximum(rr["spec_" + key_] * w_ / rr["car_" + key_], 1e-12))
+                y_now = 20 * np.log10(np.maximum(rn["spec_" + key_] * w_ / rr["car_" + key_], 1e-12))
+                top = float(np.ceil((max(y_now[sel].max(), y_ref[sel].max()) + 4) / 10) * 10)
+                fig, ax = plt.subplots(figsize=(10, 4.9))
+                for yy_, col, lw_, al, lab in ((y_ref, C_MATCH, 5, 0.55, "Matched (tracing only)"),
+                                               (y_now, C_NOW, 2, 0.95, "Current")):
+                    mk = sel & (yy_ > floor_db)
+                    ax.vlines(frq[mk], floor_db, yy_[mk], color=col, lw=lw_, alpha=al, label=lab)
+                    ax.plot(frq[mk], yy_[mk], "o", color=col, ms=4 if col == C_NOW else 7, alpha=al)
+                marks = [(rn["F1"], "f1"), (rn["F2"], "f2")]
+                if fz:
+                    for k_ in (1, 2, 3):
+                        marks += [(rn["F2"] - k_ * rn["F1"], f"f2\u2212{k_ if k_ > 1 else ''}f1"),
+                                  (rn["F2"] + k_ * rn["F1"], f"f2+{k_ if k_ > 1 else ''}f1")]
+                for xx, nm_ in marks:
+                    ib = int(round(xx * rn["T"]))
+                    if lo <= xx <= hi and 0 < ib < len(frq) and y_now[ib] > floor_db:
+                        ax.text(xx, y_now[ib] + 2.0, nm_, rotation=90, ha="center", va="bottom",
+                                fontsize=BASE_FONT - 4, color=FG)
+                ax.set_xlim(lo, hi)
+                ax.set_ylim(floor_db, top + 14)
+                ax.set_xlabel("Frequency [Hz]")
+                ax.set_ylabel("Level re matched f2 carrier [dB]")
+                ax.set_title(f"Simulated output FFT: {rn['F1']:g} Hz + {rn['F2']:g} Hz  ({chsel}, "
+                             f"{'velocity' if okind.startswith('Velocity') else 'displacement'}"
+                             f"{', RIAA' if tt['riaa'] else ', no RIAA'})")
+                ax.legend(loc="upper right")
+                add_pct_axis(ax, "Ratio to matched f2 carrier [%]")
+                finish(fig, ax, tt["note"])
+                show(fig)
+                msg = "0 dB is the f2 carrier of the matched run, so carrier loss shows as a small negative level."
+                if abs(rn["F2"] / rn["F1"] - round(rn["F2"] / rn["F1"])) < 1e-6:
+                    msg += (f" f2 is the {round(rn['F2'] / rn['F1'])}th harmonic of f1, so the lines at multiples of "
+                            f"f1 contain both f1 harmonics and intermodulation sidebands; the tables below separate them.")
+                st.caption(msg)
+
+            st.markdown("**Intermodulation products only** (each tone's own harmonics subtracted)")
+            xlo, xhi = (max(rn["F2"] - 6 * rn["F1"], 0.0), rn["F2"] + 6 * rn["F1"]) if fz else \
+                       (0.0, min(F_SHOW_MAX, 2.2 * rn["F2"]))
+            fig, ax = plt.subplots(figsize=(9.5, 4.6))
+            fr = rn["freqs"]
+            sel = (fr >= xlo) & (fr <= xhi)
+            for res_, col, lab, off in ((rr, C_MATCH, "Matched (tracing only)", -0.0), (rn, C_NOW, "Current", 0.0)):
+                a_db = 20 * np.log10(np.maximum(res_["amp_ch"], 1e-12))
+                yy = np.clip(a_db[sel], -110, 0)
+                ax.vlines(fr[sel] + off, -110, yy, color=col, lw=2 if col == C_NOW else 3,
+                          alpha=0.95 if col == C_NOW else 0.55, label=lab)
+            ax.set_ylim(-110, 0)
+            ax.set_xlim(xlo, xhi)
+            ax.set_xlabel("Frequency [Hz]")
+            ax.set_ylabel("Interaction product re f2 carrier [dB]")
+            ax.set_title("Intermodulation products (per-channel output)")
+            ax.legend(loc="upper right")
+            add_pct_axis(ax, "Ratio to f2 carrier [%]")
+            finish(fig, ax, tt["note"])
+            show(fig)
+            rows = top_lines(rn, rr)
+            if rows:
+                st.markdown("**Strongest interaction products**")
+                st.dataframe(rows, use_container_width=True, hide_index=True)
+            if fz:
+                sb_rows = []
+                for k_ in range(3):
+                    sb_rows.append({"Sidebands": f"f2 \u00b1 {k_ + 1}\u00b7f1  ({rn['F2'] - (k_ + 1) * rn['F1']:.0f} / "
+                                                 f"{rn['F2'] + (k_ + 1) * rn['F1']:.0f} Hz)",
+                                    "Channel now": both_pct(rn["sb_ch"][k_]),
+                                    "Channel matched": both_pct(rr["sb_ch"][k_]),
+                                    "Mono L+R now": both_pct(rn["sb_mono"][k_]) if mode == "lateral" else None,
+                                    "Mono L+R matched": both_pct(rr["sb_mono"][k_]) if mode == "lateral" else None})
+                st.markdown("**SMPTE-type sideband sums (relative to the f2 carrier)**")
+                st.dataframe(sb_rows, use_container_width=True, hide_index=True)
+                if mode == "lateral":
+                    st.caption("In a mono lateral sum the odd sidebands (\u00b1f1, \u00b13f1) are 2nd/4th-order "
+                               "products and cancel; only the even sidebands remain.")
+
+# ----------------------------------------------------------------------------- tab 3
+with tab3:
+    st.markdown("Sweeps use the **Fast** grid and run on demand.")
+    kind = st.radio("Sweep", ["HD2 vs frequency (single tone)", "SRA x VTA map (single-tone HD2)"], horizontal=True)
+    cv = st.number_input("Peak velocity per wall [cm/s] (flat)", 0.1, 15.0, 5.0, 0.5, key="v_sweep")
+    if kind.startswith("HD2"):
+        fl = [250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 12000.0, 16000.0]
+        sig3 = ("f", cv, mode, d_err, e_err, L, r_t, vrec)
+        if st.button("Run frequency sweep", key="runf"):
+            prog = st.progress(0.0)
+            rows = {k_: [] for k_ in ("matched", "SRA only", "VTA only", "SRA + VTA")}
+            scen = {"matched": (0.0, 0.0), "SRA only": (d_err, 0.0), "VTA only": (0.0, e_err), "SRA + VTA": (d_err, e_err)}
+            tot = len(fl) * len(scen)
+            c = 0
+            for nm, (dd, ee) in scen.items():
+                for ff in fl:
+                    rows[nm].append(run_single(ff, cv * CM, mode, dd, ee, L, r_t, vrec, "Fast")["harm"][0])
+                    c += 1
+                    prog.progress(c / tot)
+            prog.empty()
+            st.session_state["fs"] = dict(sig=sig3, rows=rows, note=note_now)
+        fs = st.session_state.get("fs")
+        if fs is None:
+            st.info("Press **Run frequency sweep**.")
+        else:
+            if fs["sig"] != sig3:
+                st.warning("Showing the previous run; settings have changed since.")
+            fig, ax = plt.subplots(figsize=(9.5, 4.8))
+            sty = {"matched": (C_MATCH, "-"), "SRA only": (C_SRA, "--"), "VTA only": (C_VTA, "--"), "SRA + VTA": (C_NOW, "-")}
+            for nm, ys in fs["rows"].items():
+                ax.plot(fl, ys, color=sty[nm][0], ls=sty[nm][1], marker="o", lw=2.2, label=nm)
+            log_freq_axis(ax, fl[0], fl[-1])
+            ax.set_xlabel("Frequency [Hz]")
+            ax.set_ylabel("2nd harmonic re fundamental [dB]")
+            ax.set_title("2nd harmonic vs frequency")
+            ax.legend(loc="lower right")
+            add_pct_axis(ax, "Ratio to fundamental [%]")
+            finish(fig, ax, fs["note"])
+            show(fig)
+            kk = list(fs["rows"].keys())
+            st.download_button("Download CSV", csv_bytes(["f_Hz"] + [k_ + "_dB" for k_ in kk] + [k_ + "_pct" for k_ in kk],
+                               [[int(fl[i])] + [round(float(fs["rows"][k_][i]), 2) for k_ in kk]
+                                + [round3(pct_of(fs["rows"][k_][i])) for k_ in kk] for i in range(len(fl))]),
+                               file_name="hd2_vs_frequency.csv", mime="text/csv")
+    else:
+        g1_, g2_, g3_ = st.columns(3)
+        fmap = g1_.number_input("Tone frequency [Hz]", 100.0, 20000.0, 10000.0, 100.0, key="f_map")
+        span = g2_.number_input("Max error [\u00b1\u00b0]", 1.0, 8.0, 4.0, 1.0, key="span_map")
+        ncell = int(g3_.number_input("Grid points per axis", 3, 9, 5, 2, key="n_map"))
+        sig3 = ("m", fmap, cv, span, ncell, mode, L, r_t, vrec)
+        if st.button("Compute map", key="runm"):
+            ds = np.linspace(-span, span, ncell)
+            es = np.linspace(-span, span, ncell)
+            grid = np.zeros((ncell, ncell))
+            prog = st.progress(0.0)
+            c = 0
+            for i, ee in enumerate(es):
+                for j, dd in enumerate(ds):
+                    grid[i, j] = run_single(fmap, cv * CM, mode, float(dd), float(ee), L, r_t, vrec, "Fast")["harm"][0]
+                    c += 1
+                    prog.progress(c / (ncell * ncell))
+            prog.empty()
+            st.session_state["mp"] = dict(sig=sig3, ds=ds, es=es, grid=grid, note=note_now)
+        mp = st.session_state.get("mp")
+        if mp is None:
+            st.info("Press **Compute map**.")
+        else:
+            if mp["sig"] != sig3:
+                st.warning("Showing the previous run; settings have changed since.")
+            fig, ax = plt.subplots(figsize=(8.2, 5.8))
+            ds, es, grid = mp["ds"], mp["es"], mp["grid"]
+            im = ax.imshow(grid, origin="lower", cmap="magma_r", aspect="auto",
+                           extent=(ds[0] - (ds[1] - ds[0]) / 2, ds[-1] + (ds[1] - ds[0]) / 2,
+                                   es[0] - (es[1] - es[0]) / 2, es[-1] + (es[1] - es[0]) / 2))
+            for i in range(len(es)):
+                for j in range(len(ds)):
+                    ax.text(ds[j], es[i], f"{grid[i, j]:.1f} dB\n{pct_of(grid[i, j]):.3g} %", ha="center", va="center",
+                            fontsize=BASE_FONT - (4 if ncell <= 5 else 7),
+                            color="white" if grid[i, j] > np.median(grid) else "black")
+            ax.plot([d_err], [e_err], marker="x", color=C_SRA, ms=11, mew=2.5, label="Current setting")
+            ax.set_xlabel("SRA error [\u00b0]")
+            ax.set_ylabel("VTA error [\u00b0]")
+            ax.set_title(f"2nd harmonic [dB and %], {fmap:g} Hz at {cv:g} cm/s")
+            ax.grid(False)
+            ax.legend(loc="lower right")
+            cb = fig.colorbar(im, ax=ax)
+            cb.set_label("dB re fundamental")
+            finish(fig, ax, mp["note"])
+            show(fig)
+            if mode == "lateral":
+                st.caption("Mono lateral modulation: VTA error has no first-order effect, so the map varies along the SRA axis only.")
+
+# ----------------------------------------------------------------------------- tab: WAV generator
+with tabw:
+    st.subheader("WAV distortion generator")
+    st.caption("Adds the distortion that the SRA and VTA errors set in the sidebar would cause to a WAV file. "
+               "The file is taken as the ideal playback signal, converted to groove modulation, run through the "
+               "stylus model on both walls (left channel = left wall, right channel = right wall), and converted back. "
+               "Contact length, ridge radius, groove radius and speed come from the sidebar.")
+    src_kind = st.radio("Source", ["Upload a WAV file", "Test signal: 400 Hz + 4 kHz, 12 dB apart",
+                                   "Test signal: 10 kHz tone"], key="wav_src")
+    is_up = src_kind.startswith("Upload")
+    raw, winfo, up = None, None, None
+    if is_up:
+        up = st.file_uploader("WAV file (PCM 8/16/24/32-bit or float; mono or stereo)", type=["wav", "wave"],
+                              key="wav_up")
+        if up is None:
+            st.info("Choose a WAV file, or pick a test signal above.")
+        else:
+            raw = up.getvalue()
+            try:
+                winfo = wav_parse(raw)
+            except ValueError as err_:
+                st.error(str(err_))
+                raw = None
+        if winfo is not None:
+            dur_tot = winfo["nframes"] / winfo["fs"]
+            st.caption(f"{up.name}: {winfo['fs']} Hz, {winfo['ch']} channel(s), {winfo['bits']}-bit, {dur_tot:.1f} s")
+            w1, w2 = st.columns(2)
+            t0_ = w1.number_input("Start [s]", 0.0, float(max(dur_tot - 1.0, 0.0)), 0.0, 1.0, key="wav_t0")
+            len_ = w2.number_input("Length [s]", 1.0, 60.0, float(min(20.0, max(dur_tot, 1.0))), 1.0, key="wav_len")
+            if winfo["ch"] > 2:
+                st.warning("More than two channels: only the first two are used.")
+            pk_ = wav_segment(raw, winfo, int(t0_ * winfo["fs"]), int(min(len_, 10.0) * winfo["fs"]))
+            pk_ = np.repeat(pk_[:, :1], 2, axis=1) if pk_.shape[1] == 1 else pk_[:, :2]
+            mk_, mr_ = modulation_type(pk_)
+            st.caption(f"Detected modulation: {MOD_LABEL[mk_]}" + (f" (side/mid {mr_:+.0f} dB)" if mk_ != "silent" else "")
+                       + (". Mono file: both walls get the same signal." if winfo["ch"] == 1 else "."))
+    else:
+        tl = st.number_input("Test signal peak level [dBFS]", -40.0, 0.0, -6.0, 1.0, key="wav_tl")
+        t0_, len_ = 0.0, 8.0
+
+    st.markdown("**Settings**")
+    s1, s2 = st.columns(2)
+    riaa_w = s1.checkbox("Input is RIAA-equalised (normal music file)", value=is_up, key="wav_riaa_" + ("u" if is_up else "t"),
+                         help="On: the file level is converted to groove velocity with the RIAA recording curve, "
+                              "so treble has a higher groove velocity than the same level at 1 kHz. "
+                              "Off: the file level is flat groove velocity.")
+    fs_cms = s2.number_input("0 dBFS at 1 kHz = [cm/s peak per wall]", 1.0, 60.0, 20.0, 1.0, key="wav_fs",
+                             help="Sets the groove velocity for the file level. Mismatch distortion from SRA is "
+                                  "level-independent, tracing and VTA distortion grow with level.")
+    keep_mod = st.radio("Output channels", ["Same modulation as the input", "As played by a stereo cartridge"],
+                        key="wav_keep", help="Same modulation: a mono (lateral) file stays mono (L = R) and a vertical "
+                                             "(out of phase) file stays out of phase; stereo files are unchanged. "
+                                             "Stereo cartridge: left and right carry their own distortion, so a mono "
+                                             "file gets a small difference signal (even-order products have opposite sign).")
+    full_w = st.radio("Distortion to add", ["SRA/VTA mismatch only", "Tracing + mismatch (full stylus model)"],
+                      key="wav_full", help="Mismatch only: the difference between the current angles and matched "
+                                           "angles with the same stylus. Full: also the tracing distortion of the ridge radius.")
+    q1, q2, q3 = st.columns(3)
+    quality = q1.selectbox("Accuracy", ["Fast", "Normal", "Fine"], index=1, key="wav_q")
+    fmt = q2.selectbox("Output format", ["24-bit PCM", "16-bit PCM", "32-bit float"], key="wav_fmt")
+    dgain = q3.selectbox("Distortion-only file gain [dB]", [0, 10, 20, 30, 40], key="wav_dg")
+
+    ready = (not is_up) or (raw is not None and winfo is not None)
+    sig_w = (src_kind, (up.name, up.size, t0_, len_) if (is_up and up is not None) else (tl if not is_up else None),
+             d_err, e_err, L, r_t, vrec, riaa_w, fs_cms, full_w, quality, fmt, dgain, keep_mod)
+    go = st.button("Generate distorted WAV", type="primary", disabled=not ready, key="wav_go")
+    if go and ready:
+        if is_up:
+            fs0 = winfo["fs"]
+            seg = wav_segment(raw, winfo, int(t0_ * fs0), int(len_ * fs0))
+            x0 = np.repeat(seg[:, :1], 2, axis=1) if seg.shape[1] == 1 else seg[:, :2]
+            stem = "".join(ch_ if (ch_.isalnum() or ch_ in " ._-") else "_" for ch_ in Path(up.name).stem)
+        else:
+            fs0 = 44100
+            tt = np.arange(int(8 * fs0)) / fs0
+            if "400 Hz" in src_kind:
+                a1 = 10 ** (tl / 20) / (1 + 10 ** (-12 / 20))
+                s_ = a1 * np.sin(2 * np.pi * 400 * tt) + a1 * 10 ** (-12 / 20) * np.sin(2 * np.pi * 4000 * tt)
+                stem = "test_400_4000"
+            else:
+                s_ = 10 ** (tl / 20) * np.sin(2 * np.pi * 10000 * tt)
+                stem = "test_10k"
+            x0 = np.stack([s_, s_], axis=1)
+        if x0.shape[0] < 8192:
+            st.error("The selected part is too short (need at least about 0.2 s).")
+        else:
+            bar = st.progress(0.0, text="Simulating the stylus ...")
+            out, ginfo = generate_distortion(x0, fs0, d_err, e_err, L, r_t, vrec, fs_cms, riaa_w, quality,
+                                             full_w.startswith("Tracing"),
+                                             progress=lambda p_: bar.progress(min(float(p_), 1.0), text="Simulating the stylus ..."))
+            bar.empty()
+            mtype, mratio = modulation_type(x0)
+            if keep_mod.startswith("Same") and mtype == "mono":
+                mid_ = 0.5 * (out[:, 0] + out[:, 1])
+                out = np.stack([mid_, mid_], axis=1)
+            elif keep_mod.startswith("Same") and mtype == "vertical":
+                sd_ = 0.5 * (out[:, 0] - out[:, 1])
+                out = np.stack([sd_, -sd_], axis=1)
+            y = x0 + out
+            peak = float(np.max(np.abs(y)))
+            gscale = 0.988 / peak if peak > 0.999 else 1.0
+            sgn = lambda v_: ("p" if v_ >= 0 else "m") + f"{abs(v_):.1f}"
+            st.session_state["wav"] = dict(
+                sig=sig_w, fs=fs0, x=x0, out=out, peak=peak, mtype=mtype, kept=keep_mod.startswith("Same"), gscale=gscale, K=ginfo["K"], dx=ginfo["dx"],
+                tag=f"{stem}_SRA{sgn(d_err)}_VTA{sgn(e_err)}",
+                note=(f"SRA {sra:.1f}\u00b0 ({d_err:+.1f}\u00b0)  VTA {vta:.1f}\u00b0 ({e_err:+.1f}\u00b0)\n"
+                      f"L={L:g} \u00b5m  r={r_t:g} \u00b5m  R={rad:g} mm  {'full' if full_w.startswith('Tracing') else 'mismatch only'}"),
+                wav_y=wav_bytes(y * gscale, fs0, fmt, tags=WAV_TAGS),
+                wav_d=wav_bytes(np.clip(out * 10 ** (dgain / 20), -1.0, 1.0), fs0, fmt, tags=WAV_TAGS),
+                aud_x=wav_bytes(x0 * gscale, fs0, "16-bit PCM"), aud_y=wav_bytes(y * gscale, fs0, "16-bit PCM"))
+
+    wr = st.session_state.get("wav")
+    if wr is not None:
+        if wr["sig"] != sig_w:
+            st.warning("Settings changed since this result was generated. Press Generate again to update.")
+        fs0, x0, out = wr["fs"], wr["x"], wr["out"]
+        st.markdown("**Result**")
+        a1_, a2_ = st.columns(2)
+        a1_.caption("Original")
+        a1_.audio(wr["aud_x"], format="audio/wav")
+        a2_.caption("With SRA/VTA distortion")
+        a2_.audio(wr["aud_y"], format="audio/wav")
+        rms = lambda a_: float(np.sqrt(np.mean(np.asarray(a_) ** 2)))
+        rows = []
+        for nm, xa, da in (("Left", x0[:, 0], out[:, 0]), ("Right", x0[:, 1], out[:, 1]),
+                           ("Mono sum L+R", x0.sum(1), out.sum(1)), ("Difference L-R", x0[:, 0] - x0[:, 1], out[:, 0] - out[:, 1])):
+            rp, rd = rms(xa), rms(da)
+            if rp < 1e-9:
+                rows.append({"Channel": nm, "Program RMS [dBFS]": None, "Added distortion RMS [dBFS]": None,
+                             "Distortion re program": "no signal"})
+            else:
+                rows.append({"Channel": nm, "Program RMS [dBFS]": round(20 * np.log10(rp), 1),
+                             "Added distortion RMS [dBFS]": round(20 * np.log10(max(rd, 1e-9)), 1),
+                             "Distortion re program": both(20 * np.log10(max(rd, 1e-9) / rp))})
+        st.dataframe(rows, use_container_width=True, hide_index=True)
+        msg = (f"Input modulation: {MOD_LABEL[wr['mtype']]}"
+               + ("; output keeps this modulation. " if wr["kept"] and wr["mtype"] in ("mono", "vertical") else ". ")
+               + f"Result peak {20 * np.log10(max(wr['peak'], 1e-9)):.1f} dBFS")
+        if wr["gscale"] != 1.0:
+            msg += f"; both result files are scaled by {20 * np.log10(wr['gscale']):.1f} dB to avoid clipping"
+        st.caption(msg + f".  Stylus model sampled every {wr['dx']:.2f} \u00b5m (x{wr['K']} oversampling).  "
+                   "Output is groove velocity (what a magnetic cartridge delivers), so HD2 reads 6 dB and HD3 9.5 dB "
+                   "higher than the displacement figures in the Single tone tab.")
+
+        p1, p2, p3, p4 = st.columns(4)
+        ch_sel = p1.selectbox("Spectrum of", ["Right", "Left", "Mono sum L+R"], key="wav_ch")
+        ax_kind = p2.selectbox("Frequency axis", ["Log", "Linear"], key="wav_ax")
+        f_lo = p3.number_input("From [Hz]", 0.0, 50000.0, 20.0 if ax_kind == "Log" else 0.0, 50.0, key="wav_flo_" + ax_kind)
+        f_hi = p4.number_input("To [Hz]", 100.0, 100000.0, float(min(fs0 / 2, 22000.0)), 500.0, key="wav_fhi")
+        pick = {"Right": lambda a_: a_[:, 1], "Left": lambda a_: a_[:, 0], "Mono sum L+R": lambda a_: 0.5 * (a_[:, 0] + a_[:, 1])}[ch_sel]
+        fr_, s_in = spectrum_dbfs(pick(x0), fs0)
+        _, s_d = spectrum_dbfs(pick(out), fs0)
+        fig, ax = plt.subplots(figsize=(7.2, 4.0))
+        ax.plot(fr_, s_in, color=C_MATCH, lw=1.2, label="Program (input)")
+        ax.plot(fr_, s_d, color=C_NOW, lw=1.2, label="Added distortion")
+        if ax_kind == "Log":
+            log_freq_axis(ax, max(f_lo, 20.0), f_hi)
+        else:
+            ax.set_xlim(f_lo, f_hi)
+        ax.set_ylim(-140, 6)
+        ax.set_xlabel("Frequency [Hz]")
+        ax.set_ylabel("Level [dBFS]")
+        ax.set_title(f"Spectrum, {ch_sel}")
+        ax.legend(loc="upper right")
+        add_pct_axis(ax, "Ratio to full scale [%]")
+        finish(fig, ax, wr["note"])
+        show(fig)
+        d1, d2 = st.columns(2)
+        d1.download_button("Download distorted WAV", wr["wav_y"], file_name=wr["tag"] + ".wav", mime="audio/wav", key="wav_dl1")
+        d2.download_button("Download distortion-only WAV", wr["wav_d"], file_name=wr["tag"] + "_distortion_only.wav",
+                           mime="audio/wav", key="wav_dl2")
+    st.caption("Model result, not a measurement: rigid stylus, no vinyl compliance, no crosstalk or cutter effects, so "
+               "mismatch distortion is an upper bound. Even-order products are opposite in the two channels and cancel "
+               "in a mono (L+R) sum. Subsonic content below about 10 Hz is ignored.")
+
+# ----------------------------------------------------------------------------- tab 4
+with tab4:
+    st.subheader("Contact geometry at the current setting")
+    fig, ax = plt.subplots(figsize=(6.2, 5.0))
+    zz = np.array([-vert_ext / 2, vert_ext / 2])
+    ax.plot([0, 0], zz, color=C_MATCH, ls="--", lw=2.5, label="Recorded wavefront / matched stylus line")
+    ax.plot(np.tan(np.radians(d_err)) * zz, zz, color=C_NOW, lw=3, label=f"Stylus line, SRA error {d_err:+.1f}\u00b0")
+    ax.fill_betweenx(zz, 0, np.tan(np.radians(d_err)) * zz, color=C_NOW, alpha=0.25)
+    dz = vert_ext * 0.35
+    ax.annotate("", xy=(np.tan(np.radians(e_err)) * dz, dz), xytext=(0, 0),
+                arrowprops=dict(arrowstyle="->", color=C_VTA, lw=2.5))
+    ax.plot([], [], color=C_VTA, label=f"Stylus motion axis, VTA error {e_err:+.1f}\u00b0")
+    ax.set_xlim(-2.5, 2.5)
+    ax.set_ylim(-vert_ext / 2 - 8, vert_ext / 2 + 7)
+    ax.set_xlabel("Forward along groove [\u00b5m]")
+    ax.set_ylabel("Height on wall [\u00b5m]")
+    ax.set_title("Side view (x axis exaggerated)")
+    ax.legend(loc="upper left", fontsize=BASE_FONT - 4)
+    finish(fig, ax, f"w = {skew_w:+.2f} \u00b5m over {vert_ext:.1f} \u00b5m height\n" + f"L={L:g} \u00b5m along 45\u00b0 wall")
+    show(fig)
+    with st.expander("Model, conventions and limits", expanded=True):
+        st.markdown(f"""
+- **SRA error** (playback minus cut SRA) tilts the contact line; the vertical extent of a line of length L on the
+  45\u00b0 wall is L\u00b7cos45\u00b0, so the forward skew is w = L\u00b7cos45\u00b0\u00b7tan(error). A rigid stylus rides the
+  *envelope* of the wall under that line, which acts like extra tracing width: it produces 2nd and 3rd harmonics
+  and intermodulation, with a 2nd-harmonic term that is level-independent and grows with frequency.
+- **VTA error** (playback minus cut VTA) tilts the motion axis of the stylus. A vertical excursion also moves the
+  stylus forward by tan(error)\u00b7excursion, a phase modulation giving a 2nd-harmonic term in quadrature with the
+  SRA term (the two add as RMS). It is independent of frequency, proportional to level, and **zero for pure
+  lateral (mono) modulation**.
+- **Sign convention:** positive errors tilt the line top forward / move the stylus forward as it rises. A stylus fixed to
+  the cantilever changes both together (tick *rigid* in the sidebar).
+- **Even-order products** (HD2, f2\u00b1f1) are common-mode in the two walls: they cancel in a mono L+R sum for lateral
+  modulation and remain in each channel and in the vertical/difference signal.
+- **Limits:** the stylus is rigid (no vinyl compliance), so mismatch terms are upper bounds, particularly at low
+  levels. The groove is assumed to be cut so that the cut angles reproduce it cleanly. Levels are groove velocities
+  per wall (peak). Tracing distortion at zero error comes from the {r_t:g} \u00b5m ridge radius only.
+""")
+
+# ----------------------------------------------------------------------------- footer
+st.markdown("---")
+st.caption(LICENSE_TEXT)
