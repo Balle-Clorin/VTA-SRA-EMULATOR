@@ -34,7 +34,7 @@ import streamlit as st
 # fresh server (e.g. matplotlib building its font cache) never leaves a blank page.
 SCRIPT_NAME = Path(__file__).name
 REV = 14
-APP_TITLE = "Stylus SRA / VTA mismatch distortion simulator"
+APP_TITLE = "Stylus SRA / VTA mismatch distortion Emulator & Corrector"
 LICENSE_TEXT = ("Licensed under the [PolyForm Noncommercial License 1.0.0]"
                 "(https://polyformproject.org/licenses/noncommercial/1.0.0) \u2013 noncommercial use only.  "
                 "Copyright 2026 Erik ([Balle-Clorin](https://github.com/Balle-Clorin)).")
