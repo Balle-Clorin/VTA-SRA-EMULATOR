@@ -33,7 +33,7 @@ import streamlit as st
 # The header is drawn before the numerical libraries are imported, so a slow first import on a
 # fresh server (e.g. matplotlib building its font cache) never leaves a blank page.
 SCRIPT_NAME = Path(__file__).name
-REV = 21
+REV = 22
 APP_TITLE = "Stylus SRA / VTA mismatch distortion Emulator&Corrector"
 LICENSE_TEXT = ("Licensed under the [PolyForm Noncommercial License 1.0.0]"
                 "(https://polyformproject.org/licenses/noncommercial/1.0.0) \u2013 noncommercial use only.  "
@@ -471,6 +471,25 @@ def imd_first_order(sig, fs, f1, f2):
     lo, _ = pk(p2 - p1, 0.005)
     up, _ = pk(p2 + p1, 0.005)
     return a2, lo, up
+
+
+def thd_lines(sig, fs, f0, nmax, rel=0.03):
+    """THD of the tone near f0: RSS of harmonics 2..nmax relative to the fundamental (flat-top window)."""
+    n = len(sig)
+    w = flattop(n)
+    S = np.abs(np.fft.rfft(sig * w)) * 2.0 / w.sum()
+    fr = np.fft.rfftfreq(n, 1.0 / fs)
+
+    def pk(f_, r_):
+        m = (fr > f_ * (1 - r_)) & (fr < f_ * (1 + r_))
+        i = int(np.argmax(np.where(m, S, 0.0)))
+        return float(S[i]), float(fr[i])
+
+    a1, p1 = pk(f0, rel)
+    if a1 < 1e-6:
+        return None
+    h = [pk(k * p1, 0.004)[0] for k in range(2, nmax + 1) if k * p1 < 0.45 * fs]
+    return float(np.sqrt(np.sum(np.square(h))) / a1)
 
 
 def modulation_type(x):
@@ -1191,38 +1210,59 @@ with tabw:
                    "Output is groove velocity (what a magnetic cartridge delivers), so HD2 reads 6 dB and HD3 9.5 dB "
                    "higher than the displacement figures in the Single tone tab.")
 
-        st.markdown("**First-order IMD sidebands of the high tone**")
+        lab_out = "corrected" if wr["corr"] else "with distortion"
+        st.markdown("**Input versus " + lab_out + " file: THD, IMD and sidebands**")
         i1_, i2_ = st.columns(2)
         imd_f1 = i1_.number_input("f1, low tone [Hz]", 20.0, 5000.0, 400.0, 10.0, key="wav_if1")
         imd_f2 = i2_.number_input("f2, high tone [Hz]", 500.0, 20000.0, 4000.0, 100.0, key="wav_if2")
         y_res = x0 + out
-        irows, imd_sum = [], {}
+        side_dom = np.sqrt(np.mean((x0[:, 0] - x0[:, 1]) ** 2)) > np.sqrt(np.mean((x0[:, 0] + x0[:, 1]) ** 2))
         third = (("Difference L-R", 0.5 * (x0[:, 0] - x0[:, 1]), 0.5 * (y_res[:, 0] - y_res[:, 1]))
-                 if wr["mtype"] == "vertical" else
+                 if (wr["mtype"] == "vertical" or side_dom) else
                  ("Mono sum L+R", 0.5 * (x0[:, 0] + x0[:, 1]), 0.5 * (y_res[:, 0] + y_res[:, 1])))
+
+        def meas(sg_):
+            a2_, lo_, up_ = imd_first_order(sg_, fs0, imd_f1, imd_f2)
+            if a2_ < 1e-6:
+                return None
+            fq_, db_ = spectrum_dbfs(sg_, fs0)
+            fl_ = (fq_ >= 8000) & (fq_ < min(16000, 0.45 * fs0))
+            return dict(thd1=thd_lines(sg_, fs0, imd_f1, 5) or 0.0, thd2=thd_lines(sg_, fs0, imd_f2, 3) or 0.0,
+                        lo=lo_ / a2_, up=up_ / a2_, imd=(lo_ + up_) / a2_,
+                        floor=float(np.median(db_[fl_])) if fl_.any() else float("nan"))
+
+        def pc(v_):
+            return "below -140 dB" if v_ < 1e-7 else both(20 * np.log10(v_))
+
+        srows, imd_sum = [], {}
         for nm, xa, ya in (("Left", x0[:, 0], y_res[:, 0]), ("Right", x0[:, 1], y_res[:, 1]), third):
-            for lab, sg_ in (("input", xa), ("result", ya)):
-                a2_, lo_, up_ = imd_first_order(sg_, fs0, imd_f1, imd_f2)
-                if a2_ < 1e-6:
-                    irows.append({"Signal": f"{nm}, {lab}", "Lower sideband f2-f1": "no f2 tone", "Upper sideband f2+f1": "no f2 tone",
-                                  "Sum of both": "no f2 tone"})
-                    continue
-                imd_sum[(nm, lab)] = (lo_ + up_) / a2_
-                fm_ = lambda a_: "below -140 dB" if a_ / a2_ < 1e-7 else both(20 * np.log10(a_ / a2_))
-                irows.append({"Signal": f"{nm}, {lab}", "Lower sideband f2-f1": fm_(lo_),
-                              "Upper sideband f2+f1": fm_(up_), "Sum of both": fm_(lo_ + up_)})
-        st.dataframe(irows, use_container_width=True, hide_index=True)
+            mi, mo_ = meas(xa), meas(ya)
+            if mi is None or mo_ is None:
+                srows.append({"Signal": nm, "File": "no f2 tone found"})
+                continue
+            imd_sum[(nm, "input")], imd_sum[(nm, "result")] = mi["imd"], mo_["imd"]
+            for lab, mm in (("input", mi), (lab_out, mo_)):
+                srows.append({"Signal": nm, "File": lab, "THD of f1 (2nd-5th)": pc(mm["thd1"]), "THD of f2 (2nd-3rd)": pc(mm["thd2"]),
+                              "Lower f2-f1": pc(mm["lo"]), "Upper f2+f1": pc(mm["up"]), "IMD, sum of both": pc(mm["imd"]),
+                              "Floor 8-16 kHz": (f"{mm['floor']:.1f} dBFS" if mm["floor"] > -200 else "none")})
+            ch_ = lambda k_: (f"{100 * (mo_[k_] / mi[k_] - 1):+.0f} %" if mi[k_] > 1e-7 else "-")
+            srows.append({"Signal": nm, "File": "change", "THD of f1 (2nd-5th)": ch_("thd1"), "THD of f2 (2nd-3rd)": ch_("thd2"),
+                          "Lower f2-f1": ch_("lo"), "Upper f2+f1": ch_("up"), "IMD, sum of both": ch_("imd"),
+                          "Floor 8-16 kHz": (f"{mo_['floor'] - mi['floor']:+.1f} dB" if mi["floor"] > -200 else "-")})
+        st.dataframe(srows, use_container_width=True, hide_index=True)
         worse = [nm_ for nm_ in ("Left", "Right") if (nm_, "input") in imd_sum and imd_sum[(nm_, "input")] > 1e-3
                  and imd_sum[(nm_, "result")] > 1.1 * imd_sum[(nm_, "input")]]
         if wr["corr"] and worse:
             st.warning("The corrected file has larger f2\u00b1f1 sidebands than the input (" + ", ".join(worse) + "). "
                        "The model's distortion is not matching the file. Check the Cut and Playback angles in the sidebar "
                        "(error = playback minus cut), that the RIAA box matches the file (a raw cartridge capture must be "
-                       "unticked), and the level setting (0 dBFS = x cm/s).")
-        st.caption("Amplitude of the lines at f2-f1 and f2+f1 relative to the f2 carrier of the same signal, in the file's "
-                   "own (velocity) domain; the sum is the SMPTE-type IMD. Meaningful for two-tone test files (default "
-                   "400 Hz + 4 kHz; set f1 and f2 for other tests, for example 60 Hz + 7 kHz); the lines are located "
-                   "automatically, so a small speed error does not matter. For music the numbers are not an IMD measurement.")
+                       "unticked), the groove radius R and the level setting (0 dBFS = x cm/s).")
+        st.caption("All values are relative to the carrier of the same tone in the same signal, in the file's own (velocity) "
+                   "domain; THD = root-sum-square of the harmonics, IMD = sum of the f2-f1 and f2+f1 sidebands (SMPTE-type). "
+                   "The lines are located automatically, so a small speed error does not matter. *Change* is corrected "
+                   "against input. The floor is the median level between 8 and 16 kHz. A correction only removes the part of "
+                   "the file's distortion that the model predicts (angle errors, and tracing in *full* mode): cutting-lathe, "
+                   "vinyl, cartridge and electronics distortion stay. For music these numbers are not a measurement.")
 
         p1, p2, p3, p4 = st.columns(4)
         ch_sel = p1.selectbox("Spectrum of", ["Right", "Left", "Mono sum L+R"], key="wav_ch")
@@ -1232,8 +1272,10 @@ with tabw:
         pick = {"Right": lambda a_: a_[:, 1], "Left": lambda a_: a_[:, 0], "Mono sum L+R": lambda a_: 0.5 * (a_[:, 0] + a_[:, 1])}[ch_sel]
         fr_, s_in = spectrum_dbfs(pick(x0), fs0)
         _, s_d = spectrum_dbfs(pick(out), fs0)
+        _, s_y = spectrum_dbfs(pick(x0 + out), fs0)
         fig, ax = plt.subplots(figsize=(7.2, 4.0))
-        ax.plot(fr_, s_in, color=C_MATCH, lw=1.2, label="Program (input)")
+        ax.plot(fr_, s_in, color=C_MATCH, lw=1.6, label="Program (input)")
+        ax.plot(fr_, s_y, color=C_VTA, lw=0.9, label="Corrected file (output)" if wr["corr"] else "File with distortion (output)")
         ax.plot(fr_, s_d, color=C_NOW, lw=1.2, label="Removed distortion (correction)" if wr["corr"] else "Added distortion")
         if ax_kind == "Log":
             log_freq_axis(ax, max(f_lo, 20.0), f_hi)
