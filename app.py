@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-app.py  --  Stylus rake (SRA) / VTA mismatch distortion simulator   (Streamlit)
+app.py  --  Stylus rake (SRA) / VTA mismatch distortion EMULATOR   (Streamlit)
 
 Rigid line-contact stylus (MicroRidge-like) riding a modulated 45/45 groove.
 The playback SRA and VTA can be set independently of the cutting angles, and the
@@ -34,7 +34,7 @@ import streamlit as st
 # fresh server (e.g. matplotlib building its font cache) never leaves a blank page.
 SCRIPT_NAME = Path(__file__).name
 REV = 11
-APP_TITLE = "Stylus SRA / VTA mismatch distortion simulator"
+APP_TITLE = "Stylus SRA / VTA mismatch distortion EMULATOR"
 LICENSE_TEXT = ("Licensed under the [PolyForm Noncommercial License 1.0.0]"
                 "(https://polyformproject.org/licenses/noncommercial/1.0.0) \u2013 noncommercial use only.  "
                 "Copyright 2026 Erik ([Balle-Clorin](https://github.com/Balle-Clorin)).")
