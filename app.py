@@ -33,8 +33,8 @@ import streamlit as st
 # The header is drawn before the numerical libraries are imported, so a slow first import on a
 # fresh server (e.g. matplotlib building its font cache) never leaves a blank page.
 SCRIPT_NAME = Path(__file__).name
-REV = 14
-APP_TITLE = "Stylus SRA / VTA mismatch distortion Emulator & Corrector"
+REV = 16
+APP_TITLE = "Stylus SRA / VTA mismatch distortion simulator"
 LICENSE_TEXT = ("Licensed under the [PolyForm Noncommercial License 1.0.0]"
                 "(https://polyformproject.org/licenses/noncommercial/1.0.0) \u2013 noncommercial use only.  "
                 "Copyright 2026 Erik ([Balle-Clorin](https://github.com/Balle-Clorin)).")
@@ -831,6 +831,10 @@ with tab2:
                 st.caption(msg)
 
             st.markdown("**Intermodulation products only** (each tone's own harmonics subtracted)")
+            st.caption("This plot and the two tables below are in groove displacement, relative to the f2 carrier. The output "
+                       "FFT above (velocity setting) and the WAV generator are in velocity: a line at frequency f is larger by "
+                       "f / f2 there (for example x0.9 at 3600 Hz and x1.1 at 4400 Hz for f2 = 4 kHz, x0.1 at 400 Hz). "
+                       "The WAV generator also contains each tone's own harmonics, the tables here do not.")
             xlo, xhi = (max(rn["F2"] - 6 * rn["F1"], 0.0), rn["F2"] + 6 * rn["F1"]) if fz else \
                        (0.0, min(F_SHOW_MAX, 2.2 * rn["F2"]))
             fig, ax = plt.subplots(figsize=(9.5, 4.6))
@@ -967,7 +971,9 @@ with tabw:
     st.caption("Adds the distortion that the SRA and VTA errors set in the sidebar would cause to a WAV file. "
                "The file is taken as the ideal playback signal, converted to groove modulation, run through the "
                "stylus model on both walls (left channel = left wall, right channel = right wall), and converted back. "
-               "Contact length, ridge radius, groove radius and speed come from the sidebar.")
+               "Contact length, ridge radius, groove radius and speed come from the sidebar. Test signals follow the "
+               "sidebar *Signal* setting; for an uploaded file the file decides the modulation (identical channels = "
+               "lateral, opposite channels = vertical).")
     src_kind = st.radio("Source", ["Upload a WAV file", "Test signal: 400 Hz + 4 kHz, 12 dB apart",
                                    "Test signal: 1 kHz tone"], key="wav_src")
     is_up = src_kind.startswith("Upload")
@@ -998,7 +1004,13 @@ with tabw:
             st.caption(f"Detected modulation: {MOD_LABEL[mk_]}" + (f" (side/mid {mr_:+.0f} dB)" if mk_ != "silent" else "")
                        + (". Mono file: both walls get the same signal." if winfo["ch"] == 1 else "."))
     else:
-        tl = st.number_input("Test signal peak level [dBFS]", -40.0, 0.0, -6.0, 1.0, key="wav_tl")
+        is_two = "400 Hz" in src_kind
+        tl = st.number_input("400 Hz level [dBFS] (4 kHz is 12 dB lower)" if is_two else "Tone level [dBFS]", -60.0, 0.0,
+                             -14.0 if is_two else -6.0, 1.0, key="wav_tl_" + ("2" if is_two else "1"))
+        if is_two:
+            st.caption("To compare with the Two-tone tab preset (400 Hz at 4 cm/s, 4 kHz at 1 cm/s per wall): keep -14 dBFS "
+                       "with 0 dBFS = 20 cm/s and flat (not RIAA).")
+        st.caption(f"Test signal modulation (from the sidebar Signal setting): **{mode_label}**.")
         t0_, len_ = 0.0, 8.0
 
     op = st.radio("Operation", ["Add SRA/VTA distortion", "Correct an SRA/VTA error already in the file"], key="wav_op")
@@ -1055,14 +1067,16 @@ with tabw:
         else:
             fs0 = 44100
             tt = np.arange(int(8 * fs0)) / fs0
+            chan = mode                                                    # follows the sidebar Signal setting
             if "400 Hz" in src_kind:
-                a1 = 10 ** (tl / 20) / (1 + 10 ** (-12 / 20))
+                a1 = 10 ** (tl / 20)
                 s_ = a1 * np.sin(2 * np.pi * 400 * tt) + a1 * 10 ** (-12 / 20) * np.sin(2 * np.pi * 4000 * tt)
-                stem = "test_400_4000"
+                stem = "test_400_4000_" + chan
             else:
                 s_ = 10 ** (tl / 20) * np.sin(2 * np.pi * 1000 * tt)
                 stem = "test_1k"
-            x0 = np.stack([s_, s_], axis=1)
+            x0 = (np.stack([s_, -s_], axis=1) if chan == "vertical" else
+                  np.stack([0 * s_, s_], axis=1) if chan == "right" else np.stack([s_, s_], axis=1))
         if x0.shape[0] < 8192:
             st.error("The selected part is too short (need at least about 0.2 s).")
         else:
