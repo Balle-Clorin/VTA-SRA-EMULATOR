@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-app.py  --  Stylus rake (SRA) / VTA mismatch distortion simulator   (Streamlit)
+app.py  --  Stylus rake (SRA) / VTA mismatch distortion emulator & corrector   (Streamlit)
 
 Rigid line-contact stylus (MicroRidge-like) riding a modulated 45/45 groove.
 The playback SRA and VTA can be set independently of the cutting angles, and the
@@ -33,8 +33,8 @@ import streamlit as st
 # The header is drawn before the numerical libraries are imported, so a slow first import on a
 # fresh server (e.g. matplotlib building its font cache) never leaves a blank page.
 SCRIPT_NAME = Path(__file__).name
-REV = 17
-APP_TITLE = "Stylus SRA / VTA mismatch distortion simulator"
+REV = 19
+APP_TITLE = "Stylus SRA / VTA mismatch distortion Emulator&Corrector"
 LICENSE_TEXT = ("Licensed under the [PolyForm Noncommercial License 1.0.0]"
                 "(https://polyformproject.org/licenses/noncommercial/1.0.0) \u2013 noncommercial use only.  "
                 "Copyright 2026 Erik ([Balle-Clorin](https://github.com/Balle-Clorin)).")
@@ -71,7 +71,7 @@ playback **SRA** (stylus rake angle) and **VTA** that differ from the cutting an
 1. *Record and stylus*: groove radius, speed, contact line length L, ridge radius r, groove depth.
 2. *Cutting angles*: the reference angles the groove was cut for (default SRA 92°, VTA 20°).
 3. *Playback angles*: set SRA and VTA with the slider or by typing the exact value (0.05° steps) in the number box above it; the two stay in sync. Tick *rigid* if the stylus is fixed to the cantilever, so VTA error follows SRA error.
-4. *Signal*: mono lateral, right channel only (stereo-like) or vertical.
+4. *Signal*: mono lateral (L = R), right channel only (stereo-like) or vertical (L = -R, out of phase). Convention: the model describes each wall by its displacement along its own normal. For lateral motion the two walls move the same way sideways, which is opposite signs along their normals (no vertical stylus motion); for vertical motion the walls move opposite ways sideways at a fixed height, which is equal signs along their normals (stylus moves up and down).
 5. Tabs: **Single tone** (harmonics), **Two-tone IMD** (presets, output FFT, sidebands), **Sweeps** (vs frequency, SRA x VTA map), **WAV distortion generator**, **Geometry and notes**.
 6. *Resolution*: Fast for exploring, Normal or Fine for final numbers.
 
@@ -117,9 +117,9 @@ Rigid stylus (no vinyl compliance), so mismatch terms are upper bounds. The groo
 RES = {"Fast": dict(N=1024, S=25, E=61, spp=20),
        "Normal": dict(N=2048, S=41, E=97, spp=32),
        "Fine": dict(N=4096, S=61, E=129, spp=48)}
-MODES = {"Mono lateral (walls in antiphase)": "lateral",
+MODES = {"Mono lateral (L = R)": "lateral",
          "Right channel only": "right",
-         "Vertical (walls in phase)": "vertical"}
+         "Vertical (L = -R, out of phase)": "vertical"}
 PRESETS = {"400 Hz + 4 kHz, LF +12 dB (flat)": (400.0, 4000.0, 12.0, 1.0, "Flat"),
            "SMPTE 60 Hz + 7 kHz, 4:1 (flat velocity)": (60.0, 7000.0, 12.04, 1.25, "Flat"),
            "CCIF 19 kHz + 20 kHz, equal": (19000.0, 20000.0, 0.0, 2.5, "Flat"),
