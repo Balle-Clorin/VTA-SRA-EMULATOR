@@ -33,7 +33,7 @@ import streamlit as st
 # The header is drawn before the numerical libraries are imported, so a slow first import on a
 # fresh server (e.g. matplotlib building its font cache) never leaves a blank page.
 SCRIPT_NAME = Path(__file__).name
-REV = 16
+REV = 17
 APP_TITLE = "Stylus SRA / VTA mismatch distortion simulator"
 LICENSE_TEXT = ("Licensed under the [PolyForm Noncommercial License 1.0.0]"
                 "(https://polyformproject.org/licenses/noncommercial/1.0.0) \u2013 noncommercial use only.  "
@@ -51,6 +51,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.ticker import FixedLocator, FixedFormatter
 from scipy.signal import resample_poly, firwin
+from scipy.signal.windows import flattop
 _boot.empty()
 
 # ----------------------------------------------------------------------------- constants
@@ -449,6 +450,26 @@ def generate_distortion(x, fs, d_deg, e_deg, L, r, vrec, fs_cms, riaa, quality, 
             progress((ib + 1) / nb)
     out = np.fft.irfft(np.fft.rfft(dp, nfft, axis=0) * (om / (scale * G))[:, None], nfft, axis=0)[:n]
     return out, dict(K=K, dx=dx)
+
+
+def imd_first_order(sig, fs, f1, f2):
+    """Amplitudes of the f2 carrier and its first-order IMD sidebands f2-f1 and f2+f1 (flat-top window, so the
+    amplitudes are accurate; the tone frequencies are located first, so a small speed error does not matter)."""
+    n = len(sig)
+    w = flattop(n)
+    S = np.abs(np.fft.rfft(sig * w)) * 2.0 / w.sum()
+    fr = np.fft.rfftfreq(n, 1.0 / fs)
+
+    def pk(f0, rel):
+        m = (fr > f0 * (1 - rel)) & (fr < f0 * (1 + rel))
+        i = int(np.argmax(np.where(m, S, 0.0)))
+        return float(S[i]), float(fr[i])
+
+    a2, p2 = pk(f2, 0.03)
+    _, p1 = pk(f1, 0.03)
+    lo, _ = pk(p2 - p1, 0.005)
+    up, _ = pk(p2 + p1, 0.005)
+    return a2, lo, up
 
 
 def modulation_type(x):
@@ -1166,6 +1187,31 @@ with tabw:
         st.caption(msg + f".  Stylus model sampled every {wr['dx']:.2f} \u00b5m (x{wr['K']} oversampling).  "
                    "Output is groove velocity (what a magnetic cartridge delivers), so HD2 reads 6 dB and HD3 9.5 dB "
                    "higher than the displacement figures in the Single tone tab.")
+
+        st.markdown("**First-order IMD sidebands of the high tone**")
+        i1_, i2_ = st.columns(2)
+        imd_f1 = i1_.number_input("f1, low tone [Hz]", 20.0, 5000.0, 400.0, 10.0, key="wav_if1")
+        imd_f2 = i2_.number_input("f2, high tone [Hz]", 500.0, 20000.0, 4000.0, 100.0, key="wav_if2")
+        y_res = x0 + out
+        irows = []
+        third = (("Difference L-R", 0.5 * (x0[:, 0] - x0[:, 1]), 0.5 * (y_res[:, 0] - y_res[:, 1]))
+                 if wr["mtype"] == "vertical" else
+                 ("Mono sum L+R", 0.5 * (x0[:, 0] + x0[:, 1]), 0.5 * (y_res[:, 0] + y_res[:, 1])))
+        for nm, xa, ya in (("Left", x0[:, 0], y_res[:, 0]), ("Right", x0[:, 1], y_res[:, 1]), third):
+            for lab, sg_ in (("input", xa), ("result", ya)):
+                a2_, lo_, up_ = imd_first_order(sg_, fs0, imd_f1, imd_f2)
+                if a2_ < 1e-6:
+                    irows.append({"Signal": f"{nm}, {lab}", "Lower sideband f2-f1": "no f2 tone", "Upper sideband f2+f1": "no f2 tone",
+                                  "Sum of both": "no f2 tone"})
+                    continue
+                fm_ = lambda a_: "below -140 dB" if a_ / a2_ < 1e-7 else both(20 * np.log10(a_ / a2_))
+                irows.append({"Signal": f"{nm}, {lab}", "Lower sideband f2-f1": fm_(lo_),
+                              "Upper sideband f2+f1": fm_(up_), "Sum of both": fm_(lo_ + up_)})
+        st.dataframe(irows, use_container_width=True, hide_index=True)
+        st.caption("Amplitude of the lines at f2-f1 and f2+f1 relative to the f2 carrier of the same signal, in the file's "
+                   "own (velocity) domain; the sum is the SMPTE-type IMD. Meaningful for two-tone test files (default "
+                   "400 Hz + 4 kHz; set f1 and f2 for other tests, for example 60 Hz + 7 kHz); the lines are located "
+                   "automatically, so a small speed error does not matter. For music the numbers are not an IMD measurement.")
 
         p1, p2, p3, p4 = st.columns(4)
         ch_sel = p1.selectbox("Spectrum of", ["Right", "Left", "Mono sum L+R"], key="wav_ch")
