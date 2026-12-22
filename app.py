@@ -33,8 +33,8 @@ import streamlit as st
 # The header is drawn before the numerical libraries are imported, so a slow first import on a
 # fresh server (e.g. matplotlib building its font cache) never leaves a blank page.
 SCRIPT_NAME = Path(__file__).name
-REV = 13
-APP_TITLE = "Stylus SRA / VTA mismatch distortion Emulator/Corrector"
+REV = 14
+APP_TITLE = "Stylus SRA / VTA mismatch distortion simulator"
 LICENSE_TEXT = ("Licensed under the [PolyForm Noncommercial License 1.0.0]"
                 "(https://polyformproject.org/licenses/noncommercial/1.0.0) \u2013 noncommercial use only.  "
                 "Copyright 2026 Erik ([Balle-Clorin](https://github.com/Balle-Clorin)).")
@@ -666,7 +666,7 @@ tab1, tab2, tab3, tabw, tab4 = st.tabs(["Single tone", "Two-tone IMD", "Sweeps",
 # ----------------------------------------------------------------------------- tab 1
 with tab1:
     c1, c2 = st.columns(2)
-    f_s = c1.number_input("Tone frequency [Hz]", 100.0, 20000.0, 10000.0, 100.0, key="f_s")
+    f_s = c1.number_input("Tone frequency [Hz]", 100.0, 20000.0, 1000.0, 100.0, key="f_s")
     v_s = c2.number_input("Peak velocity per wall [cm/s]", 0.1, 15.0, 5.0, 0.5, key="v_s",
                           help="Flat groove velocity (no RIAA weighting).")
     with st.spinner("Simulating..."):
@@ -915,7 +915,7 @@ with tab3:
                                file_name="hd2_vs_frequency.csv", mime="text/csv")
     else:
         g1_, g2_, g3_ = st.columns(3)
-        fmap = g1_.number_input("Tone frequency [Hz]", 100.0, 20000.0, 10000.0, 100.0, key="f_map")
+        fmap = g1_.number_input("Tone frequency [Hz]", 100.0, 20000.0, 1000.0, 100.0, key="f_map")
         span = g2_.number_input("Max error [\u00b1\u00b0]", 1.0, 8.0, 4.0, 1.0, key="span_map")
         ncell = int(g3_.number_input("Grid points per axis", 3, 9, 5, 2, key="n_map"))
         sig3 = ("m", fmap, cv, span, ncell, mode, L, r_t, vrec)
@@ -969,7 +969,7 @@ with tabw:
                "stylus model on both walls (left channel = left wall, right channel = right wall), and converted back. "
                "Contact length, ridge radius, groove radius and speed come from the sidebar.")
     src_kind = st.radio("Source", ["Upload a WAV file", "Test signal: 400 Hz + 4 kHz, 12 dB apart",
-                                   "Test signal: 10 kHz tone"], key="wav_src")
+                                   "Test signal: 1 kHz tone"], key="wav_src")
     is_up = src_kind.startswith("Upload")
     raw, winfo, up = None, None, None
     if is_up:
@@ -1060,8 +1060,8 @@ with tabw:
                 s_ = a1 * np.sin(2 * np.pi * 400 * tt) + a1 * 10 ** (-12 / 20) * np.sin(2 * np.pi * 4000 * tt)
                 stem = "test_400_4000"
             else:
-                s_ = 10 ** (tl / 20) * np.sin(2 * np.pi * 10000 * tt)
-                stem = "test_10k"
+                s_ = 10 ** (tl / 20) * np.sin(2 * np.pi * 1000 * tt)
+                stem = "test_1k"
             x0 = np.stack([s_, s_], axis=1)
         if x0.shape[0] < 8192:
             st.error("The selected part is too short (need at least about 0.2 s).")
