@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-app.py  --  Stylus rake (SRA) / VTA mismatch distortion EMULATOR   (Streamlit)
+app.py  --  Stylus rake (SRA) / VTA mismatch distortion simulator   (Streamlit)
 
 Rigid line-contact stylus (MicroRidge-like) riding a modulated 45/45 groove.
 The playback SRA and VTA can be set independently of the cutting angles, and the
@@ -33,8 +33,8 @@ import streamlit as st
 # The header is drawn before the numerical libraries are imported, so a slow first import on a
 # fresh server (e.g. matplotlib building its font cache) never leaves a blank page.
 SCRIPT_NAME = Path(__file__).name
-REV = 11
-APP_TITLE = "Stylus SRA / VTA mismatch distortion EMULATOR"
+REV = 13
+APP_TITLE = "Stylus SRA / VTA mismatch distortion simulator"
 LICENSE_TEXT = ("Licensed under the [PolyForm Noncommercial License 1.0.0]"
                 "(https://polyformproject.org/licenses/noncommercial/1.0.0) \u2013 noncommercial use only.  "
                 "Copyright 2026 Erik ([Balle-Clorin](https://github.com/Balle-Clorin)).")
@@ -94,6 +94,7 @@ playback **SRA** (stylus rake angle) and **VTA** that differ from the cutting an
 - Upload a WAV (or use a test signal), press *Generate*: the distortion that the sidebar SRA/VTA errors cause is added to the file. Play the original and the result in the page, download the result and a distortion-only file (optional gain, for listening to what was added).
 - The file is the ideal playback signal. Its level is converted to groove velocity (RIAA recording curve if the file is RIAA-equalised, otherwise flat; *0 dBFS at 1 kHz = x cm/s peak per wall* sets the scale) and integrated to wall displacement. Left channel drives the left wall, right the right wall; a mono file gives a mono lateral groove.
 - The stylus path is computed on both walls together at roughly 10 to 30 times the sample rate. The contact calculation reduces exactly to a 1-D envelope: SRA error gives the ridge a flat bottom of width w = L cos45° tan(error), VTA error shifts the position by tan(error) x vertical stylus motion. It reproduces the harmonic results of the other tabs (checked against the 2-D solver to within 0.05 dB for HD2).
+- **Correct an SRA/VTA error**: choose *Correct* as the operation. Set the sidebar Playback angles to the angles the file was played at and the Cut angles to what you want to correct to. The distortion that the error causes is estimated and subtracted, repeated for 1 to 8 passes (each pass leaves about a fifth of the previous SRA error and about 0.4 of the previous VTA error; the estimate depends on the corrected signal). SRA and VTA errors are corrected together in the same passes. VTA error exists only for vertical or stereo content; the result page shows how much the last pass still changed. Running the generator with the opposite error does not correct anything: the distortion depends on the size of the error, not its sign, so it would add a second dose. The model has a rigid stylus and overestimates real distortion, so use the strength setting (50 to 100 %) and listen.
 - The stylus path difference (current angles minus matched angles, or minus an ideal stylus in *full* mode) is differentiated back to a signal and added to the original, so only the distortion is processed.
 - The modulation type of the file is detected (identical channels = mono lateral, opposite channels = vertical, otherwise stereo). By default the output keeps it: a mono file stays L = R and a vertical file stays out of phase, so the even-order products (which have opposite sign in the two channels) drop out. Choose *As played by a stereo cartridge* to keep both channels' own distortion.
 - Output is groove velocity (what a magnetic cartridge delivers), so HD2 is 6 dB and HD3 9.5 dB higher than the displacement figures in the Single tone tab. Even-order products have opposite sign in the two channels and cancel in a mono L+R sum.
@@ -1000,6 +1001,25 @@ with tabw:
         tl = st.number_input("Test signal peak level [dBFS]", -40.0, 0.0, -6.0, 1.0, key="wav_tl")
         t0_, len_ = 0.0, 8.0
 
+    op = st.radio("Operation", ["Add SRA/VTA distortion", "Correct an SRA/VTA error already in the file"], key="wav_op")
+    corr = op.startswith("Correct")
+    if corr:
+        st.info("Correction (SRA and VTA together): set the sidebar **Playback** SRA and VTA to the angles the file was "
+                "played at, and **Cut** SRA/VTA to the angles you want to correct to (tick *rigid* if the stylus is fixed "
+                "to the cantilever, so a VTA change also changes SRA). VTA error only matters for vertical or "
+                "stereo content, a mono lateral file has none to correct. The distortion the error causes is estimated and "
+                "subtracted, repeated a few times because the estimate depends on the corrected signal. "
+                "Running the generator with the opposite error would not work: the distortion does not depend on the sign of the error.")
+        c1_, c2_ = st.columns(2)
+        strength = c1_.number_input("Correction strength [%]", 0.0, 150.0, 100.0, 5.0, key="wav_str",
+                                    help="The model has a rigid stylus and overestimates real distortion (vinyl compliance), "
+                                         "so a full correction can over-correct. Try 50 to 100 % and listen.")
+        passes = c2_.selectbox("Passes", [1, 2, 3, 4, 5, 6, 7, 8], index=3, key="wav_pass",
+                               help="SRA error: each pass leaves about a fifth of the previous error. VTA error "
+                                    "converges more slowly (about 0.4 per pass), so use 5 or more passes when VTA matters. "
+                                    "The result shows how much the last pass still changed.")
+    else:
+        strength, passes = 100.0, 1
     st.markdown("**Settings**")
     s1, s2 = st.columns(2)
     riaa_w = s1.checkbox("Input is RIAA-equalised (normal music file)", value=is_up, key="wav_riaa_" + ("u" if is_up else "t"),
@@ -1014,18 +1034,18 @@ with tabw:
                                              "(out of phase) file stays out of phase; stereo files are unchanged. "
                                              "Stereo cartridge: left and right carry their own distortion, so a mono "
                                              "file gets a small difference signal (even-order products have opposite sign).")
-    full_w = st.radio("Distortion to add", ["SRA/VTA mismatch only", "Tracing + mismatch (full stylus model)"],
+    full_w = st.radio("Distortion to remove" if corr else "Distortion to add", ["SRA/VTA mismatch only", "Tracing + mismatch (full stylus model)"],
                       key="wav_full", help="Mismatch only: the difference between the current angles and matched "
                                            "angles with the same stylus. Full: also the tracing distortion of the ridge radius.")
     q1, q2, q3 = st.columns(3)
     quality = q1.selectbox("Accuracy", ["Fast", "Normal", "Fine"], index=1, key="wav_q")
     fmt = q2.selectbox("Output format", ["24-bit PCM", "16-bit PCM", "32-bit float"], key="wav_fmt")
-    dgain = q3.selectbox("Distortion-only file gain [dB]", [0, 10, 20, 30, 40], key="wav_dg")
+    dgain = q3.selectbox("Correction-only file gain [dB]" if corr else "Distortion-only file gain [dB]", [0, 10, 20, 30, 40], key="wav_dg")
 
     ready = (not is_up) or (raw is not None and winfo is not None)
     sig_w = (src_kind, (up.name, up.size, t0_, len_) if (is_up and up is not None) else (tl if not is_up else None),
-             d_err, e_err, L, r_t, vrec, riaa_w, fs_cms, full_w, quality, fmt, dgain, keep_mod)
-    go = st.button("Generate distorted WAV", type="primary", disabled=not ready, key="wav_go")
+             d_err, e_err, L, r_t, vrec, riaa_w, fs_cms, full_w, quality, fmt, dgain, keep_mod, op, strength, passes)
+    go = st.button("Generate corrected WAV" if corr else "Generate distorted WAV", type="primary", disabled=not ready, key="wav_go")
     if go and ready:
         if is_up:
             fs0 = winfo["fs"]
@@ -1047,28 +1067,51 @@ with tabw:
             st.error("The selected part is too short (need at least about 0.2 s).")
         else:
             bar = st.progress(0.0, text="Simulating the stylus ...")
-            out, ginfo = generate_distortion(x0, fs0, d_err, e_err, L, r_t, vrec, fs_cms, riaa_w, quality,
-                                             full_w.startswith("Tracing"),
-                                             progress=lambda p_: bar.progress(min(float(p_), 1.0), text="Simulating the stylus ..."))
-            bar.empty()
             mtype, mratio = modulation_type(x0)
-            if keep_mod.startswith("Same") and mtype == "mono":
-                mid_ = 0.5 * (out[:, 0] + out[:, 1])
-                out = np.stack([mid_, mid_], axis=1)
-            elif keep_mod.startswith("Same") and mtype == "vertical":
-                sd_ = 0.5 * (out[:, 0] - out[:, 1])
-                out = np.stack([sd_, -sd_], axis=1)
+
+            def project(o_):
+                if keep_mod.startswith("Same") and mtype == "mono":
+                    m_ = 0.5 * (o_[:, 0] + o_[:, 1])
+                    return np.stack([m_, m_], axis=1)
+                if keep_mod.startswith("Same") and mtype == "vertical":
+                    d_ = 0.5 * (o_[:, 0] - o_[:, 1])
+                    return np.stack([d_, -d_], axis=1)
+                return o_
+
+            def one_pass(z_, k_):
+                lo_, hi_ = k_ / passes, (k_ + 1) / passes
+                o_, gi_ = generate_distortion(z_, fs0, d_err, e_err, L, r_t, vrec, fs_cms, riaa_w, quality,
+                                              full_w.startswith("Tracing"),
+                                              progress=lambda p_: bar.progress(min(lo_ + (hi_ - lo_) * float(p_), 1.0),
+                                                                               text=f"Simulating the stylus, pass {k_ + 1} of {passes} ..."))
+                return project(o_), gi_
+
+            if corr:
+                z_, conv = x0, []
+                for k_ in range(passes):
+                    dist_, ginfo = one_pass(z_, k_)
+                    z_new = x0 - (strength / 100.0) * dist_
+                    corr_rms = float(np.sqrt(np.mean((z_new - x0) ** 2)))
+                    conv.append(float(np.sqrt(np.mean((z_new - z_) ** 2))) / max(corr_rms, 1e-12))
+                    z_ = z_new
+                out = z_ - x0
+            else:
+                out, ginfo = one_pass(x0, 0)
+                conv = []
+            bar.empty()
             y = x0 + out
             peak = float(np.max(np.abs(y)))
             gscale = 0.988 / peak if peak > 0.999 else 1.0
             sgn = lambda v_: ("p" if v_ >= 0 else "m") + f"{abs(v_):.1f}"
+            tags_w = dict(WAV_TAGS, ICMT=WAV_TAGS["ICMT"].replace("Simulated SRA/VTA distortion", "Simulated SRA/VTA error correction")) if corr else WAV_TAGS
             st.session_state["wav"] = dict(
                 sig=sig_w, fs=fs0, x=x0, out=out, peak=peak, mtype=mtype, kept=keep_mod.startswith("Same"), gscale=gscale, K=ginfo["K"], dx=ginfo["dx"],
-                tag=f"{stem}_SRA{sgn(d_err)}_VTA{sgn(e_err)}",
+                corr=corr, strength=strength, passes=passes, conv=conv,
+                tag=f"{stem}_{'corrected_' if corr else ''}SRA{sgn(d_err)}_VTA{sgn(e_err)}",
                 note=(f"SRA {sra:.1f}\u00b0 ({d_err:+.1f}\u00b0)  VTA {vta:.1f}\u00b0 ({e_err:+.1f}\u00b0)\n"
                       f"L={L:g} \u00b5m  r={r_t:g} \u00b5m  R={rad:g} mm  {'full' if full_w.startswith('Tracing') else 'mismatch only'}"),
-                wav_y=wav_bytes(y * gscale, fs0, fmt, tags=WAV_TAGS),
-                wav_d=wav_bytes(np.clip(out * 10 ** (dgain / 20), -1.0, 1.0), fs0, fmt, tags=WAV_TAGS),
+                wav_y=wav_bytes(y * gscale, fs0, fmt, tags=tags_w),
+                wav_d=wav_bytes(np.clip(out * 10 ** (dgain / 20), -1.0, 1.0), fs0, fmt, tags=tags_w),
                 aud_x=wav_bytes(x0 * gscale, fs0, "16-bit PCM"), aud_y=wav_bytes(y * gscale, fs0, "16-bit PCM"))
 
     wr = st.session_state.get("wav")
@@ -1080,7 +1123,7 @@ with tabw:
         a1_, a2_ = st.columns(2)
         a1_.caption("Original")
         a1_.audio(wr["aud_x"], format="audio/wav")
-        a2_.caption("With SRA/VTA distortion")
+        a2_.caption("Corrected" if wr["corr"] else "With SRA/VTA distortion")
         a2_.audio(wr["aud_y"], format="audio/wav")
         rms = lambda a_: float(np.sqrt(np.mean(np.asarray(a_) ** 2)))
         rows = []
@@ -1088,18 +1131,24 @@ with tabw:
                            ("Mono sum L+R", x0.sum(1), out.sum(1)), ("Difference L-R", x0[:, 0] - x0[:, 1], out[:, 0] - out[:, 1])):
             rp, rd = rms(xa), rms(da)
             if rp < 1e-9:
-                rows.append({"Channel": nm, "Program RMS [dBFS]": None, "Added distortion RMS [dBFS]": None,
-                             "Distortion re program": "no signal"})
+                rows.append({"Channel": nm, "Program RMS [dBFS]": None, "Correction RMS [dBFS]" if wr["corr"] else "Added distortion RMS [dBFS]": None,
+                             "Correction re program" if wr["corr"] else "Distortion re program": "no signal"})
             else:
                 rows.append({"Channel": nm, "Program RMS [dBFS]": round(20 * np.log10(rp), 1),
-                             "Added distortion RMS [dBFS]": round(20 * np.log10(max(rd, 1e-9)), 1),
-                             "Distortion re program": both(20 * np.log10(max(rd, 1e-9) / rp))})
+                             ("Correction RMS [dBFS]" if wr["corr"] else "Added distortion RMS [dBFS]"): round(20 * np.log10(max(rd, 1e-9)), 1),
+                             ("Correction re program" if wr["corr"] else "Distortion re program"): both(20 * np.log10(max(rd, 1e-9) / rp))})
         st.dataframe(rows, use_container_width=True, hide_index=True)
-        msg = (f"Input modulation: {MOD_LABEL[wr['mtype']]}"
+        msg = ((f"Correction strength {wr['strength']:g} %, {wr['passes']} passes. ") if wr["corr"] else "") + (f"Input modulation: {MOD_LABEL[wr['mtype']]}"
                + ("; output keeps this modulation. " if wr["kept"] and wr["mtype"] in ("mono", "vertical") else ". ")
                + f"Result peak {20 * np.log10(max(wr['peak'], 1e-9)):.1f} dBFS")
         if wr["gscale"] != 1.0:
             msg += f"; both result files are scaled by {20 * np.log10(wr['gscale']):.1f} dB to avoid clipping"
+        if wr["corr"] and wr["conv"]:
+            cv_ = wr["conv"]
+            st.caption("Convergence: each pass changed the result by "
+                       + ", ".join(f"{c_ * 100:.1f} %" for c_ in cv_)
+                       + " of the correction; the last pass " + ("is small, so the correction has converged."
+                                                                  if cv_[-1] < 0.02 else "was still large, so add passes."))
         st.caption(msg + f".  Stylus model sampled every {wr['dx']:.2f} \u00b5m (x{wr['K']} oversampling).  "
                    "Output is groove velocity (what a magnetic cartridge delivers), so HD2 reads 6 dB and HD3 9.5 dB "
                    "higher than the displacement figures in the Single tone tab.")
@@ -1114,7 +1163,7 @@ with tabw:
         _, s_d = spectrum_dbfs(pick(out), fs0)
         fig, ax = plt.subplots(figsize=(7.2, 4.0))
         ax.plot(fr_, s_in, color=C_MATCH, lw=1.2, label="Program (input)")
-        ax.plot(fr_, s_d, color=C_NOW, lw=1.2, label="Added distortion")
+        ax.plot(fr_, s_d, color=C_NOW, lw=1.2, label="Removed distortion (correction)" if wr["corr"] else "Added distortion")
         if ax_kind == "Log":
             log_freq_axis(ax, max(f_lo, 20.0), f_hi)
         else:
@@ -1128,8 +1177,9 @@ with tabw:
         finish(fig, ax, wr["note"])
         show(fig)
         d1, d2 = st.columns(2)
-        d1.download_button("Download distorted WAV", wr["wav_y"], file_name=wr["tag"] + ".wav", mime="audio/wav", key="wav_dl1")
-        d2.download_button("Download distortion-only WAV", wr["wav_d"], file_name=wr["tag"] + "_distortion_only.wav",
+        d1.download_button("Download corrected WAV" if wr["corr"] else "Download distorted WAV", wr["wav_y"], file_name=wr["tag"] + ".wav", mime="audio/wav", key="wav_dl1")
+        d2.download_button("Download correction-only WAV" if wr["corr"] else "Download distortion-only WAV", wr["wav_d"],
+                           file_name=wr["tag"] + ("_correction_only.wav" if wr["corr"] else "_distortion_only.wav"),
                            mime="audio/wav", key="wav_dl2")
     st.caption("Model result, not a measurement: rigid stylus, no vinyl compliance, no crosstalk or cutter effects, so "
                "mismatch distortion is an upper bound. Even-order products are opposite in the two channels and cancel "

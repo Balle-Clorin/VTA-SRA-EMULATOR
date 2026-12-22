@@ -1,6 +1,6 @@
 # Stylus SRA / VTA mismatch distortion simulator
 
-Streamlit app (`app.py`, REV11) that simulates a rigid line-contact stylus (MicroRidge-like) riding a
+Streamlit app (`app.py`, REV13) that simulates a rigid line-contact stylus (MicroRidge-like) riding a
 modulated 45/45 groove, with the playback **SRA** (stylus rake angle) and **VTA** set independently
 of the cutting angles. It computes harmonic and intermodulation distortion numerically.
 
@@ -20,6 +20,8 @@ of the cutting angles. It computes harmonic and intermodulation distortion numer
   velocity, level scale set by the user), run through the stylus model on both walls, and converted back. The
   contact calculation is reduced exactly to a 1-D envelope (SRA = flat-bottomed ridge of width L cos45 tan(error), VTA = position
   shift tan(error) x vertical motion), checked against the 2-D solver. Needs `scipy`.
+  It can also **correct** an SRA/VTA error in a file: the distortion caused by the error is estimated and subtracted
+  (SRA and VTA together, 1 to 8 passes, adjustable strength).
 - **User guide** at the top of the sidebar: how to use the app, the method and how to read the results.
 - **Geometry and notes**: side-view sketch of the contact line and motion axis, model description and limits.
 
