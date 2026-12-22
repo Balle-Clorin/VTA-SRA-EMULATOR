@@ -13,7 +13,7 @@ Model (units: micrometres, seconds)
   * SRA error d = SRA - cut SRA tilts the contact line (length L along the wall slope):
     a point at slope offset sigma sits at x-offset kappa*sigma, kappa = cos45*tan(d).
   * VTA error e = VTA - cut VTA tilts the stylus motion axis: a vertical excursion Uz of the
-    stylus centre also moves it forward by tan(e)*Uz, Uz = -cos45*(pR + pL).  Pure lateral
+    stylus centre also moves it forward by tan(e)*Uz, Uz = +cos45*(pR + pL).  Pure lateral
     (mono) modulation has Uz = 0, so VTA error has no first-order effect there.
   * Across the ridge the stylus has radius r.  Being rigid it rides the envelope:
         p = min over (sigma, eta) [ m(xc + tan(e)*Uz + eta + kappa*sigma) + h(eta) ],
@@ -33,7 +33,7 @@ import streamlit as st
 # The header is drawn before the numerical libraries are imported, so a slow first import on a
 # fresh server (e.g. matplotlib building its font cache) never leaves a blank page.
 SCRIPT_NAME = Path(__file__).name
-REV = 19
+REV = 21
 APP_TITLE = "Stylus SRA / VTA mismatch distortion Emulator&Corrector"
 LICENSE_TEXT = ("Licensed under the [PolyForm Noncommercial License 1.0.0]"
                 "(https://polyformproject.org/licenses/noncommercial/1.0.0) \u2013 noncommercial use only.  "
@@ -96,6 +96,7 @@ playback **SRA** (stylus rake angle) and **VTA** that differ from the cutting an
 - The file is the ideal playback signal. Its level is converted to groove velocity (RIAA recording curve if the file is RIAA-equalised, otherwise flat; *0 dBFS at 1 kHz = x cm/s peak per wall* sets the scale) and integrated to wall displacement. Left channel drives the left wall, right the right wall; a mono file gives a mono lateral groove.
 - The stylus path is computed on both walls together at roughly 10 to 30 times the sample rate. The contact calculation reduces exactly to a 1-D envelope: SRA error gives the ridge a flat bottom of width w = L cos45° tan(error), VTA error shifts the position by tan(error) x vertical stylus motion. It reproduces the harmonic results of the other tabs (checked against the 2-D solver to within 0.05 dB for HD2).
 - **Correct an SRA/VTA error**: choose *Correct* as the operation. Set the sidebar Playback angles to the angles the file was played at and the Cut angles to what you want to correct to. The distortion that the error causes is estimated and subtracted, repeated for 1 to 8 passes (each pass leaves about a fifth of the previous SRA error and about 0.4 of the previous VTA error; the estimate depends on the corrected signal). SRA and VTA errors are corrected together in the same passes. VTA error exists only for vertical or stereo content; the result page shows how much the last pass still changed. Running the generator with the opposite error does not correct anything: the distortion depends on the size of the error, not its sign, so it would add a second dose. The model has a rigid stylus and overestimates real distortion, so use the strength setting (50 to 100 %) and listen.
+- **Real vertical test files (for example the CBS STR-112 400 Hz + 4 kHz band):** untick the RIAA box if the file is a raw cartridge capture (flat), and set *0 dBFS = x cm/s* so that the 400 Hz tone has the groove velocity of the record. Angle errors are always playback minus cut, taken from the sidebar (for example 20.3° played on a 16.5° cut = VTA error +3.8°).
 - The stylus path difference (current angles minus matched angles, or minus an ideal stylus in *full* mode) is differentiated back to a signal and added to the original, so only the distortion is processed.
 - The modulation type of the file is detected (identical channels = mono lateral, opposite channels = vertical, otherwise stereo). By default the output keeps it: a mono file stays L = R and a vertical file stays out of phase, so the even-order products (which have opposite sign in the two channels) drop out. Choose *As played by a stereo cartridge* to keep both channels' own distortion.
 - Output is groove velocity (what a magnetic cartridge delivers), so HD2 is 6 dB and HD3 9.5 dB higher than the displacement figures in the Single tone tab. Even-order products have opposite sign in the two channels and cancel in a mono L+R sum.
@@ -178,7 +179,7 @@ def solve(xc, mR, mL, d_deg, e_deg, L, r, S, E, mode):
     pR = np.zeros_like(xc)
     pL = np.zeros_like(xc)
     for _ in range(3 if (tv != 0 and mode != "lateral") else 1):
-        shift = tv * (-C45 * (pR + pL))
+        shift = tv * (C45 * (pR + pL))
         pR, pL = (contact(xc + shift, mR, kappa, L, r, S, E),
                   contact(xc + shift, mL, kappa, L, r, S, E))
     return pR, pL
@@ -321,7 +322,7 @@ def stylus_path(mR, mL, dx, d_deg, e_deg, L, r):
     pR, pL = P0R, P0L
     if tv != 0.0:
         for _ in range(2):
-            t = tv * (-C45) * (pR + pL) / dx
+            t = tv * C45 * (pR + pL) / dx
             pR, pL = shifted(P0R, t), shifted(P0L, t)
     return pR, pL
 
@@ -1058,7 +1059,9 @@ with tabw:
     riaa_w = s1.checkbox("Input is RIAA-equalised (normal music file)", value=is_up, key="wav_riaa_" + ("u" if is_up else "t"),
                          help="On: the file level is converted to groove velocity with the RIAA recording curve, "
                               "so treble has a higher groove velocity than the same level at 1 kHz. "
-                              "Off: the file level is flat groove velocity.")
+                              "Off: the file level is flat groove velocity. Tick it only if the file went through a "
+                              "phono stage with RIAA. A raw (flat) cartridge capture, as used by test-record "
+                              "analysers, must have it OFF.")
     fs_cms = s2.number_input("0 dBFS at 1 kHz = [cm/s peak per wall]", 1.0, 60.0, 20.0, 1.0, key="wav_fs",
                              help="Sets the groove velocity for the file level. Mismatch distortion from SRA is "
                                   "level-independent, tracing and VTA distortion grow with level.")
@@ -1193,7 +1196,7 @@ with tabw:
         imd_f1 = i1_.number_input("f1, low tone [Hz]", 20.0, 5000.0, 400.0, 10.0, key="wav_if1")
         imd_f2 = i2_.number_input("f2, high tone [Hz]", 500.0, 20000.0, 4000.0, 100.0, key="wav_if2")
         y_res = x0 + out
-        irows = []
+        irows, imd_sum = [], {}
         third = (("Difference L-R", 0.5 * (x0[:, 0] - x0[:, 1]), 0.5 * (y_res[:, 0] - y_res[:, 1]))
                  if wr["mtype"] == "vertical" else
                  ("Mono sum L+R", 0.5 * (x0[:, 0] + x0[:, 1]), 0.5 * (y_res[:, 0] + y_res[:, 1])))
@@ -1204,10 +1207,18 @@ with tabw:
                     irows.append({"Signal": f"{nm}, {lab}", "Lower sideband f2-f1": "no f2 tone", "Upper sideband f2+f1": "no f2 tone",
                                   "Sum of both": "no f2 tone"})
                     continue
+                imd_sum[(nm, lab)] = (lo_ + up_) / a2_
                 fm_ = lambda a_: "below -140 dB" if a_ / a2_ < 1e-7 else both(20 * np.log10(a_ / a2_))
                 irows.append({"Signal": f"{nm}, {lab}", "Lower sideband f2-f1": fm_(lo_),
                               "Upper sideband f2+f1": fm_(up_), "Sum of both": fm_(lo_ + up_)})
         st.dataframe(irows, use_container_width=True, hide_index=True)
+        worse = [nm_ for nm_ in ("Left", "Right") if (nm_, "input") in imd_sum and imd_sum[(nm_, "input")] > 1e-3
+                 and imd_sum[(nm_, "result")] > 1.1 * imd_sum[(nm_, "input")]]
+        if wr["corr"] and worse:
+            st.warning("The corrected file has larger f2\u00b1f1 sidebands than the input (" + ", ".join(worse) + "). "
+                       "The model's distortion is not matching the file. Check the Cut and Playback angles in the sidebar "
+                       "(error = playback minus cut), that the RIAA box matches the file (a raw cartridge capture must be "
+                       "unticked), and the level setting (0 dBFS = x cm/s).")
         st.caption("Amplitude of the lines at f2-f1 and f2+f1 relative to the f2 carrier of the same signal, in the file's "
                    "own (velocity) domain; the sum is the SMPTE-type IMD. Meaningful for two-tone test files (default "
                    "400 Hz + 4 kHz; set f1 and f2 for other tests, for example 60 Hz + 7 kHz); the lines are located "
