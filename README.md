@@ -1,6 +1,6 @@
 # Stylus SRA / VTA mismatch distortion Emulator&Corrector
 
-Streamlit app (`app.py`, REV26) that simulates a rigid line-contact stylus (MicroRidge-like) riding a
+Streamlit app (`app.py`, REV27) that simulates a rigid line-contact stylus (MicroRidge-like) riding a
 modulated 45/45 groove, with the playback **SRA** (stylus rake angle) and **VTA** set independently
 of the cutting angles. It computes harmonic and intermodulation distortion numerically.
 
@@ -31,8 +31,8 @@ of the cutting angles. It computes harmonic and intermodulation distortion numer
 |---|---|
 | Groove | Two planar walls 45 deg from vertical; wall-normal displacement m(x) per wall |
 | Matched case | Groove cut so a stylus at cut SRA and cut VTA reproduces it; only tracing distortion from the ridge radius remains |
-| SRA error | Tilts the contact line (length L along the wall): forward skew w = L cos45 tan(error) |
-| VTA error | Tilts the stylus motion axis: a vertical excursion also moves the stylus forward by tan(error) x excursion (zero for pure lateral modulation) |
+| SRA error | Tilts the contact line (length L along the wall): forward skew w = L cos45 (tan(SRA_play - 90) - tan(SRA_cut - 90)) |
+| VTA error | Tilts the stylus motion axis: a vertical excursion also moves the stylus forward by (tan VTA_play - tan VTA_cut) x excursion (exact form; zero for pure lateral modulation) |
 | HTA error | Cartridge yaw: a lateral excursion also moves the stylus forward by tan(HTA) x excursion (phase modulation, zero for pure vertical modulation) |
 | Zenith error | Tip turned against the cantilever: no phase modulation. Tip yaw = HTA + zenith skews the two walls oppositely, w = L cos45 (tan SRA error +/- sin yaw), and offsets the channels in time by L cos45 sin(yaw) / groove speed. Signs are provisional |
 | Contact | Rigid: the stylus rides the envelope of the wall under the contact line and ridge radius |

@@ -33,7 +33,7 @@ import streamlit as st
 # The header is drawn before the numerical libraries are imported, so a slow first import on a
 # fresh server (e.g. matplotlib building its font cache) never leaves a blank page.
 SCRIPT_NAME = Path(__file__).name
-REV = 26
+REV = 27
 APP_TITLE = "Stylus SRA / VTA mismatch distortion Emulator&Corrector"
 LICENSE_TEXT = ("Licensed under the [PolyForm Noncommercial License 1.0.0]"
                 "(https://polyformproject.org/licenses/noncommercial/1.0.0) \u2013 noncommercial use only.  "
@@ -79,7 +79,8 @@ playback **SRA** (stylus rake angle) and **VTA** that differ from the cutting an
 - Each groove wall has a wall-normal displacement m(x). Test tones are sine waves set by peak groove velocity per wall (flat, no RIAA unless selected).
 - At each instant the stylus sits at the lowest point it can reach without penetrating the wall, minimised over the whole contact line (length L) and the ridge radius r. This is a numerical geometry calculation, not a formula applied to sine waves.
 - **SRA error** tilts the contact line: forward skew w = L cos45° tan(error).
-- **VTA error** tilts the stylus motion axis: a vertical excursion also moves the stylus forward by tan(error) x excursion.
+- **VTA error** tilts the stylus motion axis: a vertical excursion also moves the stylus forward by (tan playback VTA - tan cut VTA) x excursion (the exact form; about tan(error) for small angles).
+- The SRA skew uses the same exact form on the contact-line tilt (SRA - 90°): w = L cos45° (tan(SRA_play - 90°) - tan(SRA_cut - 90°)).
 - **HTA error** (cartridge yaw) does the same sideways: a lateral excursion moves the stylus forward by tan(HTA) x excursion (a phase modulation, zero for pure vertical modulation). **Zenith error** (tip turned against the cantilever) has no phase modulation. Tip yaw = HTA + zenith skews the two walls oppositely (both look steeper) and offsets the channels in time by L cos45° sin(yaw). Signs are provisional (see Geometry and notes).
 - Both walls are solved together. SRA and VTA act inside the same contact calculation; they are not added afterwards.
 - The simulated stylus path is FFT'd to get harmonics and IM sidebands. For two tones, the interaction is (both tones) minus (each tone alone), which separates sidebands from the low tone's own harmonics.
@@ -712,8 +713,18 @@ with st.sidebar:
 
 d_err = float(sra - cut_sra)
 e_err = float(vta - cut_vta)
+
+
+def exact_angle(err, cut_tilt):
+    """Effective error angle in the exact tangent form: tan(eff) = tan(cut_tilt + err) - tan(cut_tilt).
+    cut_tilt is the tilt from the vertical of the cutting line or axis (VTA itself; SRA - 90 deg)."""
+    return float(np.degrees(np.arctan(np.tan(np.radians(cut_tilt + err)) - np.tan(np.radians(cut_tilt)))))
+
+
+d_eff = exact_angle(d_err, float(cut_sra) - 90.0)     # engine input for the SRA error
+e_eff = exact_angle(e_err, float(cut_vta))            # engine input for the VTA error
 vert_ext = L * C45
-skew_w = vert_ext * np.tan(np.radians(d_err))
+skew_w = vert_ext * np.tan(np.radians(d_eff))
 tip_yaw = hta + zen
 yaw_skew = vert_ext * np.sin(np.radians(tip_yaw))          # extra skew of the right wall (left wall: minus)
 yaw_delay = yaw_skew                                       # contact-centre offset between the walls [um], along the groove
@@ -723,6 +734,7 @@ with st.sidebar:
                 f"**HTA error** {hta:+.2f}\u00b0  \n**Zenith error** {zen:+.2f}\u00b0  \n"
                 f"Contact line vertical extent {vert_ext:.1f} \u00b5m  \n"
                 f"Forward skew w = {skew_w:+.2f} \u00b5m  \n"
+                f"Exact tangent form: effective SRA {d_eff:+.2f}\u00b0, VTA {e_eff:+.2f}\u00b0  \n"
                 f"Tip yaw {tip_yaw:+.2f}\u00b0: wall skew {skew_w + yaw_skew:+.2f} / {skew_w - yaw_skew:+.2f} \u00b5m (R / L), "
                 f"channel offset {yaw_delay:.2f} \u00b5m")
 yaw_txt = f"  HTA {hta:+.2f}\u00b0  zenith {zen:+.2f}\u00b0" if (hta != 0.0 or zen != 0.0) else ""
@@ -739,7 +751,7 @@ with tab1:
     v_s = c2.number_input("Peak velocity per wall [cm/s]", 0.1, 15.0, 5.0, 0.5, key="v_s",
                           help="Flat groove velocity (no RIAA weighting).")
     with st.spinner("Simulating..."):
-        now = run_single(f_s, v_s * CM, mode, d_err, e_err, L, r_t, vrec, res, hta, zen)
+        now = run_single(f_s, v_s * CM, mode, d_eff, e_eff, L, r_t, vrec, res, hta, zen)
         ref = run_single(f_s, v_s * CM, mode, 0.0, 0.0, L, r_t, vrec, res)
     m1, m2, m3, m4 = st.columns(4)
     m1.metric(f"2nd harmonic ({pct_of(now['harm'][0]):.3g} %)", f"{now['harm'][0]:.1f} dB",
@@ -799,7 +811,7 @@ with tab1:
     k_w = 2 * np.pi * f_s / vrec
     hd2_sra = (4 / (3 * np.pi)) * k_w * abs(skew_w) / 2
     uz = {"lateral": 0.0, "right": C45, "vertical": 2 * C45}[mode]
-    hd2_vta = (v_s * CM / vrec) * uz * abs(np.tan(np.radians(e_err))) / 2
+    hd2_vta = (v_s * CM / vrec) * uz * abs(np.tan(np.radians(e_eff))) / 2
     uy = {"lateral": 2 * C45, "right": C45, "vertical": 0.0}[mode]
     hd2_hta = (v_s * CM / vrec) * uy * abs(np.tan(np.radians(hta))) / 2
     hd2_yaw = (4 / (3 * np.pi)) * k_w * abs(yaw_skew) / 2          # skew from the tip yaw, same form as the SRA term
@@ -834,7 +846,7 @@ with tab2:
         v1_g = v_ref * g2 * 10 ** (lf_db / 20) * (g1 / g2) * CM
         st.caption(f"Groove velocity used: f1 {v1_g / CM:.2f} cm/s peak, f2 {v2_g / CM:.2f} cm/s peak "
                    f"(slope ratio f1/f2 = {v1_g / v2_g:.2f}).")
-        sig2 = (f1, f2, v1_g, v2_g, mode, d_err, e_err, L, r_t, vrec, res, hta, zen)
+        sig2 = (f1, f2, v1_g, v2_g, mode, d_eff, e_eff, L, r_t, vrec, res, hta, zen)
         if st.button("Run two-tone analysis", key="run2"):
             with st.spinner("Simulating three runs (both tones, each alone)..."):
                 rn = run_twotone(*sig2)
@@ -954,15 +966,15 @@ with tab3:
     cv = st.number_input("Peak velocity per wall [cm/s] (flat)", 0.1, 15.0, 5.0, 0.5, key="v_sweep")
     if kind.startswith("HD2"):
         fl = [250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 12000.0, 16000.0]
-        sig3 = ("f", cv, mode, d_err, e_err, L, r_t, vrec, hta, zen)
+        sig3 = ("f", cv, mode, d_eff, e_eff, L, r_t, vrec, hta, zen)
         if st.button("Run frequency sweep", key="runf"):
             prog = st.progress(0.0)
-            scen = {"matched": (0.0, 0.0, 0.0, 0.0), "SRA only": (d_err, 0.0, 0.0, 0.0), "VTA only": (0.0, e_err, 0.0, 0.0)}
+            scen = {"matched": (0.0, 0.0, 0.0, 0.0), "SRA only": (d_eff, 0.0, 0.0, 0.0), "VTA only": (0.0, e_eff, 0.0, 0.0)}
             if hta != 0.0 or zen != 0.0:
                 scen["HTA + zenith only"] = (0.0, 0.0, hta, zen)
-                scen["All errors"] = (d_err, e_err, hta, zen)
+                scen["All errors"] = (d_eff, e_eff, hta, zen)
             else:
-                scen["SRA + VTA"] = (d_err, e_err, 0.0, 0.0)
+                scen["SRA + VTA"] = (d_eff, e_eff, 0.0, 0.0)
             rows = {k_: [] for k_ in scen}
             tot = len(fl) * len(scen)
             c = 0
@@ -1002,7 +1014,7 @@ with tab3:
         fmap = g1_.number_input("Tone frequency [Hz]", 100.0, 20000.0, 1000.0, 100.0, key="f_map")
         span = g2_.number_input("Max error [\u00b1\u00b0]", 1.0, 8.0, 4.0, 1.0, key="span_map")
         ncell = int(g3_.number_input("Grid points per axis", 3, 9, 5, 2, key="n_map"))
-        sig3 = ("m", fmap, cv, span, ncell, mode, L, r_t, vrec, hta, zen)
+        sig3 = ("m", fmap, cv, span, ncell, mode, L, r_t, vrec, hta, zen, float(cut_sra), float(cut_vta))
         if st.button("Compute map", key="runm"):
             ds = np.linspace(-span, span, ncell)
             es = np.linspace(-span, span, ncell)
@@ -1011,7 +1023,7 @@ with tab3:
             c = 0
             for i, ee in enumerate(es):
                 for j, dd in enumerate(ds):
-                    grid[i, j] = run_single(fmap, cv * CM, mode, float(dd), float(ee), L, r_t, vrec, "Fast", hta, zen)["harm"][0]
+                    grid[i, j] = run_single(fmap, cv * CM, mode, exact_angle(float(dd), float(cut_sra) - 90.0), exact_angle(float(ee), float(cut_vta)), L, r_t, vrec, "Fast", hta, zen)["harm"][0]
                     c += 1
                     prog.progress(c / (ncell * ncell))
             prog.empty()
@@ -1140,7 +1152,7 @@ with tabw:
 
     ready = (not is_up) or (raw is not None and winfo is not None)
     sig_w = (src_kind, (up.name, up.size, t0_, len_) if (is_up and up is not None) else (tl if not is_up else None),
-             d_err, e_err, hta, zen, L, r_t, vrec, riaa_w, fs_cms, full_w, quality, fmt, dgain, keep_mod, op, strength, passes)
+             d_eff, e_eff, hta, zen, L, r_t, vrec, riaa_w, fs_cms, full_w, quality, fmt, dgain, keep_mod, op, strength, passes)
     go = st.button("Generate corrected WAV" if corr else "Generate distorted WAV", type="primary", disabled=not ready, key="wav_go")
     if go and ready:
         if is_up:
@@ -1178,7 +1190,7 @@ with tabw:
 
             def one_pass(z_, k_):
                 lo_, hi_ = k_ / passes, (k_ + 1) / passes
-                o_, gi_ = generate_distortion(z_, fs0, d_err, e_err, L, r_t, vrec, fs_cms, riaa_w, quality,
+                o_, gi_ = generate_distortion(z_, fs0, d_eff, e_eff, L, r_t, vrec, fs_cms, riaa_w, quality,
                                               full_w.startswith("Tracing"),
                                               progress=lambda p_: bar.progress(min(lo_ + (hi_ - lo_) * float(p_), 1.0),
                                                                                text=f"Simulating the stylus, pass {k_ + 1} of {passes} ..."),
@@ -1346,10 +1358,10 @@ with tab4:
     fig, ax = plt.subplots(figsize=(6.2, 5.0))
     zz = np.array([-vert_ext / 2, vert_ext / 2])
     ax.plot([0, 0], zz, color=C_MATCH, ls="--", lw=2.5, label="Recorded wavefront / matched stylus line")
-    ax.plot(np.tan(np.radians(d_err)) * zz, zz, color=C_NOW, lw=3, label=f"Stylus line, SRA error {d_err:+.1f}\u00b0")
-    ax.fill_betweenx(zz, 0, np.tan(np.radians(d_err)) * zz, color=C_NOW, alpha=0.25)
+    ax.plot(np.tan(np.radians(d_eff)) * zz, zz, color=C_NOW, lw=3, label=f"Stylus line, SRA error {d_err:+.1f}\u00b0")
+    ax.fill_betweenx(zz, 0, np.tan(np.radians(d_eff)) * zz, color=C_NOW, alpha=0.25)
     dz = vert_ext * 0.35
-    ax.annotate("", xy=(np.tan(np.radians(e_err)) * dz, dz), xytext=(0, 0),
+    ax.annotate("", xy=(np.tan(np.radians(e_eff)) * dz, dz), xytext=(0, 0),
                 arrowprops=dict(arrowstyle="->", color=C_VTA, lw=2.5))
     ax.plot([], [], color=C_VTA, label=f"Stylus motion axis, VTA error {e_err:+.1f}\u00b0")
     ax.set_xlim(-2.5, 2.5)
@@ -1381,6 +1393,12 @@ with tab4:
     show(fig)
     with st.expander("Model, conventions and limits", expanded=True):
         st.markdown(f"""
+- **Exact tangent form.** The cutter writes the groove with its axis and edge tilted by the cut angles, and the stylus
+  reads it with the playback angles. Solving cut and playback together, the forward shift per unit excursion (or height)
+  is tan(playback tilt) \u2212 tan(cut tilt), not tan(playback \u2212 cut). The model uses the exact form with tilt
+  = VTA for the motion axis and tilt = SRA \u2212 90\u00b0 for the contact line, so the result depends on the cut angles
+  as well as on the error. The sidebar errors are still playback minus cut. For 16.5\u00b0 cut and 20.5\u00b0 playback VTA
+  the exact factor is 11 % larger than tan(4\u00b0). An SRA error of +x and \u2212x are no longer exactly the same.
 - **SRA error** (playback minus cut SRA) tilts the contact line; the vertical extent of a line of length L on the
   45\u00b0 wall is L\u00b7cos45\u00b0, so the forward skew is w = L\u00b7cos45\u00b0\u00b7tan(error). A rigid stylus rides the
   *envelope* of the wall under that line, which acts like extra tracing width: it produces 2nd and 3rd harmonics
