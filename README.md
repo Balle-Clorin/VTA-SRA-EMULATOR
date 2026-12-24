@@ -1,6 +1,6 @@
 # Stylus SRA / VTA mismatch distortion Emulator&Corrector
 
-Streamlit app (`app.py`, REV29) that simulates a rigid line-contact stylus (MicroRidge-like) riding a
+Streamlit app (`app.py`, REV31) that simulates a rigid line-contact stylus (MicroRidge-like) riding a
 modulated 45/45 groove, with the playback **SRA** (stylus rake angle) and **VTA** set independently
 of the cutting angles. It computes harmonic and intermodulation distortion numerically.
 
@@ -68,3 +68,6 @@ forward as it rises. A stylus fixed to the cantilever changes SRA and VTA togeth
 PolyForm Noncommercial License 1.0.0 (noncommercial use only), see `LICENSE`. The app header, footer, source file
 and the WAV files it writes (text tag) carry the notice.
 Required Notice: Copyright 2026 Erik (https://github.com/Balle-Clorin)
+
+- **Tonearm alignment (REV31)**: optional sidebar box with effective length, pivot-to-spindle distance and offset angle (SME V defaults). It shows the arm's horizontal tracking error at the groove radius and can add it to HTA; the fit tool compares the fitted HTA with it.
+- **HTA phase-modulation sign (REV31)**: the sign of the HTA phase-modulation term was reversed against the channel timing and wall skew. Checked on two CBS STR-112 lateral bands (138 mm and 100 mm), where the fitted HTA now follows the arm tracking error with the same sign (use the tonearm box without flipping).

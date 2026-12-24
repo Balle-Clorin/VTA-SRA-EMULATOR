@@ -33,7 +33,7 @@ import streamlit as st
 # The header is drawn before the numerical libraries are imported, so a slow first import on a
 # fresh server (e.g. matplotlib building its font cache) never leaves a blank page.
 SCRIPT_NAME = Path(__file__).name
-REV = 29
+REV = 31
 APP_TITLE = "Stylus SRA / VTA mismatch distortion Emulator&Corrector"
 LICENSE_TEXT = ("Licensed under the [PolyForm Noncommercial License 1.0.0]"
                 "(https://polyformproject.org/licenses/noncommercial/1.0.0) \u2013 noncommercial use only.  "
@@ -195,7 +195,7 @@ def solve(xc, mR, mL, d_deg, e_deg, L, r, S, E, mode, hta=0.0, zen=0.0, tdl=1.0)
     for _ in range(3 if iterate else 1):
         # phase modulation: VTA acts on the vertical excursion Uz = C45 (pR + pL); HTA on the lateral excursion toward the
         # right wall, y = -C45 (pR - pL) (the wall normals point into the groove). Positive HTA: right contact ahead.
-        shift = tv * (C45 * (pR + pL)) - th * (C45 * (pR - pL))
+        shift = tv * (C45 * (pR + pL)) + th * (C45 * (pR - pL))
         pR, pL = (contact(xc + shift + half, mR, kR, L, r, S, E),
                   contact(xc + shift - half, mL, kL, L, r, S, E))
     return pR, pL
@@ -325,7 +325,7 @@ def stylus_path(mR, mL, dx, d_deg, e_deg, L, r, hta=0.0, zen=0.0, tdl=1.0):
     if tv != 0.0 or th != 0.0 or half != 0.0:
         h = half / dx
         for _ in range(2):
-            t = (tv * C45 * (pR + pL) - th * C45 * (pR - pL)) / dx
+            t = (tv * C45 * (pR + pL) + th * C45 * (pR - pL)) / dx
             pR, pL = shifted(P0R, t + h), shifted(P0L, t - h)
     return pR, pL
 
@@ -714,6 +714,17 @@ def log_freq_axis(ax, fmin, fmax):
     ax.xaxis.set_minor_locator(FixedLocator([]))
 
 
+def arm_tracking_error(r_mm, l_eff, d_piv, off_deg):
+    """Horizontal tracking angle error [deg] of a pivoted arm at groove radius r_mm (mm): the angle between the
+    headshell axis and the groove tangent. Positive = headshell axis turned so that the outer (right) wall
+    contact point is the more forward one, i.e. the same sign as the HTA input (right channel leads).
+    Returns None when the arm cannot reach that radius."""
+    q = (r_mm * r_mm + l_eff * l_eff - d_piv * d_piv) / (2.0 * r_mm * l_eff)
+    if abs(q) >= 1.0:
+        return None
+    return float(np.degrees(np.arcsin(q)) - off_deg)
+
+
 # ----------------------------------------------------------------------------- page
 with st.sidebar:
     with st.expander("User guide: explanation and method", expanded=False):
@@ -753,11 +764,31 @@ with st.sidebar:
     vta = angle_input("Playback VTA [\u00b0]", "vta_val", float(cut_vta))
     if rigid:
         st.caption(f"Linked: SRA = VTA + X = {vta:.2f} + {x_off:.2f} = {sra:.2f}\u00b0")
-    hta = float(st.number_input("HTA error [\u00b0] (cartridge yaw)", -15.0, 15.0, 0.0, step=0.05, format="%.2f", key="hta_val",
+    with st.expander("Tonearm alignment (optional)", expanded=False):
+        arm_l = st.number_input("Effective length [mm]", 150.0, 400.0, 233.15, 0.01, format="%.2f", key="arm_l")
+        arm_d = st.number_input("Pivot to spindle [mm]", 150.0, 400.0, 215.35, 0.01, format="%.2f", key="arm_d")
+        arm_o = st.number_input("Offset angle [\u00b0]", 0.0, 40.0, 23.64, 0.01, format="%.2f", key="arm_o")
+        arm_e = arm_tracking_error(rad, arm_l, arm_d, arm_o)
+        arm_on = st.checkbox("Add the arm tracking error to HTA", value=False, key="arm_on")
+        arm_flip = st.checkbox("Flip its sign", value=False, key="arm_flip",
+                               help="The sign follows from the usual layout (right-hand pivot, clockwise record, right "
+                                    "channel on the outer wall). Flip it if your arm or channel order differs.")
+        if arm_e is None:
+            st.warning("The arm cannot reach this groove radius with these dimensions.")
+            arm_e = 0.0
+        arm_term = (-arm_e if arm_flip else arm_e) if arm_on else 0.0
+        st.caption(f"Tracking error at {rad:g} mm: **{arm_e:+.2f}\u00b0** (positive = right channel leads). "
+                   f"{'Included in HTA.' if arm_on else 'Not included: the HTA box below is the total.'}")
+    hta_in = float(st.number_input("HTA error [\u00b0] (cartridge yaw)", -15.0, 15.0, 0.0, step=0.05, format="%.2f", key="hta_val",
                                 help="Horizontal tracking angle error: the whole cartridge is turned in the horizontal plane, "
                                      "so the stylus moves along a line that is not the groove tangent. Gives a phase "
                                      "modulation of the lateral motion (like VTA, but sideways), and turns the tip, which "
-                                     "adds skew to both walls and a timing offset between the channels. 0 = matched."))
+                                     "adds skew to both walls and a timing offset between the channels. 0 = matched. "
+                                     "With the arm tracking error switched on in the box above, this is the extra yaw "
+                                     "of the cartridge in the headshell."))
+    hta = hta_in + arm_term
+    if arm_on:
+        st.caption(f"HTA used: {hta_in:+.2f} + arm {arm_term:+.2f} = **{hta:+.2f}\u00b0**")
     zen = float(st.number_input("Zenith error [\u00b0] (tip against cantilever)", -15.0, 15.0, 0.0, step=0.05, format="%.2f",
                                 key="zen_val",
                                 help="The tip is turned in the horizontal plane relative to the cantilever. The motion axis "
@@ -1432,6 +1463,11 @@ with tabw:
                             f"angles **{fr_['best_imd']:.2f} %** ({fr_['n']} evaluations, {fr_['nrev']} revolution(s) from "
                             f"{fr_['t0']:g} s). The last two columns show how fast the sum rises when one angle is moved "
                             f"by 0.5\u00b0: a small rise means the angle is poorly determined (a flat valley).")
+                if arm_e is not None and fl_[2]:
+                    st.markdown(f"Fitted HTA {bv[2]:+.2f}\u00b0. Theoretical arm tracking error at {rad:g} mm with the "
+                                f"alignment in the sidebar: {arm_e:+.2f}\u00b0 (the sign depends on the layout, see the "
+                                f"tonearm box). Remainder after the arm error: {bv[2] - arm_e:+.2f}\u00b0 or "
+                                f"{bv[2] + arm_e:+.2f}\u00b0 with the sign flipped.")
                 st.caption("These are effective angles: they also absorb anything the model leaves out (vinyl compliance, "
                            "cutter effects, cartridge response), SRA and yaw trade against each other, and a wrong "
                            "radius or level gives a different but equally good-looking fit.")
@@ -1442,7 +1478,7 @@ with tabw:
                     if fl_[1]:
                         st.session_state["vta_val"] = float(cv_ + bv_[1])
                     if fl_[2]:
-                        st.session_state["hta_val"] = float(bv_[2])
+                        st.session_state["hta_val"] = float(bv_[2] - arm_term)
                     if fl_[3]:
                         st.session_state["zen_val"] = float(bv_[3])
 
