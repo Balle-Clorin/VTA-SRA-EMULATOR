@@ -33,7 +33,7 @@ import streamlit as st
 # The header is drawn before the numerical libraries are imported, so a slow first import on a
 # fresh server (e.g. matplotlib building its font cache) never leaves a blank page.
 SCRIPT_NAME = Path(__file__).name
-REV = 27
+REV = 29
 APP_TITLE = "Stylus SRA / VTA mismatch distortion Emulator&Corrector"
 LICENSE_TEXT = ("Licensed under the [PolyForm Noncommercial License 1.0.0]"
                 "(https://polyformproject.org/licenses/noncommercial/1.0.0) \u2013 noncommercial use only.  "
@@ -81,7 +81,7 @@ playback **SRA** (stylus rake angle) and **VTA** that differ from the cutting an
 - **SRA error** tilts the contact line: forward skew w = L cos45° tan(error).
 - **VTA error** tilts the stylus motion axis: a vertical excursion also moves the stylus forward by (tan playback VTA - tan cut VTA) x excursion (the exact form; about tan(error) for small angles).
 - The SRA skew uses the same exact form on the contact-line tilt (SRA - 90°): w = L cos45° (tan(SRA_play - 90°) - tan(SRA_cut - 90°)).
-- **HTA error** (cartridge yaw) does the same sideways: a lateral excursion moves the stylus forward by tan(HTA) x excursion (a phase modulation, zero for pure vertical modulation). **Zenith error** (tip turned against the cantilever) has no phase modulation. Tip yaw = HTA + zenith skews the two walls oppositely (both look steeper) and offsets the channels in time by L cos45° sin(yaw). Signs are provisional (see Geometry and notes).
+- **HTA error** (cartridge yaw) does the same sideways: a lateral excursion moves the stylus forward by tan(HTA) x excursion (a phase modulation, zero for pure vertical modulation). **Zenith error** (tip turned against the cantilever) has no phase modulation. Tip yaw = HTA + zenith skews the two walls oppositely (both look steeper) and offsets the channels in time by L cos45° sin(yaw). Positive HTA or zenith = right channel leads the left.
 - Both walls are solved together. SRA and VTA act inside the same contact calculation; they are not added afterwards.
 - The simulated stylus path is FFT'd to get harmonics and IM sidebands. For two tones, the interaction is (both tones) minus (each tone alone), which separates sidebands from the low tone's own harmonics.
 - Error 0 / 0 is the *matched* case: only tracing distortion from the ridge radius. Compare against it.
@@ -97,6 +97,8 @@ playback **SRA** (stylus rake angle) and **VTA** that differ from the cutting an
 - Upload a WAV (or use a test signal), press *Generate*: the distortion that the sidebar SRA/VTA errors cause is added to the file. Play the original and the result in the page, download the result and a distortion-only file (optional gain, for listening to what was added).
 - The file is the ideal playback signal. Its level is converted to groove velocity (RIAA recording curve if the file is RIAA-equalised, otherwise flat; *0 dBFS at 1 kHz = x cm/s peak per wall* sets the scale) and integrated to wall displacement. Left channel drives the left wall, right the right wall; a mono file gives a mono lateral groove.
 - The stylus path is computed on both walls together at roughly 10 to 30 times the sample rate. The contact calculation reduces exactly to a 1-D envelope: SRA error gives the ridge a flat bottom of width w = L cos45° tan(error), VTA error shifts the position by tan(error) x vertical stylus motion. It reproduces the harmonic results of the other tabs (checked against the 2-D solver to within 0.05 dB for HD2).
+- **Lateral track (HTA / zenith evaluation)**: upload the lateral band (identical or nearly identical channels). *Channel timing and phase analysis* gives the L/R delay at f1 and f2 (positive = right leads), the yaw it would imply, and where the f2 \u00b1 f1 sidebands sit: wall skew and tracing (SRA error, zenith, ridge) land in the difference signal, the HTA phase modulation in the mono sum. A yaw gives the same delay at every frequency, so a delay that differs between the tones is not yaw. For a simulation, use the test signal with the sidebar Signal set to Mono lateral and *Add*, then compare. In the correction, untick *Include the channel timing offset* if the L/R offset may be in the record and should not be re-timed. VTA has almost no effect on a lateral file.
+- **Fit the angles to a file**: in the WAV tab, the *Fit SRA, VTA, HTA and zenith* box searches the SRA error, VTA error, HTA and optionally zenith that leave the lowest f2 \u00b1 f1 sideband sum after the correction, over whole revolutions of the record (1.8 s at 33\u2153 rpm). The radius, level, RIAA setting, contact length, ridge radius, cut angles and sidebar zenith are not changed by the fit, so set them to the real values first. The fit stays within a search range around the sidebar values and warns when it ends at the edge. The result is an effective angle: it also absorbs effects the model leaves out, SRA and yaw trade against each other, and a wrong radius or level gives a different but equally good fit. *Apply* copies the values into the sidebar.
 - **Correct an SRA/VTA error**: choose *Correct* as the operation. Set the sidebar Playback angles to the angles the file was played at and the Cut angles to what you want to correct to. The distortion that the error causes is estimated and subtracted, repeated for 1 to 8 passes (each pass leaves about a fifth of the previous SRA error and about 0.4 of the previous VTA error; the estimate depends on the corrected signal). SRA and VTA errors are corrected together in the same passes. VTA error exists only for vertical or stereo content; the result page shows how much the last pass still changed. Running the generator with the opposite error does not correct anything: the distortion depends on the size of the error, not its sign, so it would add a second dose. The model has a rigid stylus and overestimates real distortion, so use the strength setting (50 to 100 %) and listen.
 - **Real vertical test files (for example the CBS STR-112 400 Hz + 4 kHz band):** untick the RIAA box if the file is a raw cartridge capture (flat), and set *0 dBFS = x cm/s* so that the 400 Hz tone has the groove velocity of the record. Angle errors are always playback minus cut, taken from the sidebar (for example 20.3° played on a 16.5° cut = VTA error +3.8°).
 - The stylus path difference (current angles minus matched angles, or minus an ideal stylus in *full* mode) is differentiated back to a signal and added to the original, so only the distortion is processed.
@@ -175,24 +177,25 @@ def contact(xs, m, kappa, L, r, S, E, emax=2.4, chunk=256):
     return out
 
 
-def tip_terms(d_deg, e_deg, hta, zen, L):
+def tip_terms(d_deg, e_deg, hta, zen, L, tdl=1.0):
     """Geometry of the errors.  d: SRA error, e: VTA error, hta: cartridge yaw (horizontal tracking angle error),
     zen: zenith error (tip turned against the cantilever).  The tip is yawed by hta + zen.
     Returns kappa_R, kappa_L (contact-line skew per unit line length, per wall), half the contact-centre offset
     between the walls [um], tan(e), tan(hta)."""
     td = np.tan(np.radians(d_deg))
     sy = np.sin(np.radians(hta + zen))
-    return C45 * (td + sy), C45 * (td - sy), 0.5 * L * C45 * sy, np.tan(np.radians(e_deg)), np.tan(np.radians(hta))
+    return C45 * (td + sy), C45 * (td - sy), tdl * 0.5 * L * C45 * sy, np.tan(np.radians(e_deg)), np.tan(np.radians(hta))
 
 
-def solve(xc, mR, mL, d_deg, e_deg, L, r, S, E, mode, hta=0.0, zen=0.0):
-    kR, kL, half, tv, th = tip_terms(d_deg, e_deg, hta, zen, L)
+def solve(xc, mR, mL, d_deg, e_deg, L, r, S, E, mode, hta=0.0, zen=0.0, tdl=1.0):
+    kR, kL, half, tv, th = tip_terms(d_deg, e_deg, hta, zen, L, tdl)
     pR = np.zeros_like(xc)
     pL = np.zeros_like(xc)
     iterate = (tv != 0 and mode != "lateral") or (th != 0 and mode != "vertical")
     for _ in range(3 if iterate else 1):
-        # phase modulation: VTA acts on the vertical excursion Uz, HTA on the lateral excursion Uy
-        shift = tv * (C45 * (pR + pL)) + th * (C45 * (pR - pL))
+        # phase modulation: VTA acts on the vertical excursion Uz = C45 (pR + pL); HTA on the lateral excursion toward the
+        # right wall, y = -C45 (pR - pL) (the wall normals point into the groove). Positive HTA: right contact ahead.
+        shift = tv * (C45 * (pR + pL)) - th * (C45 * (pR - pL))
         pR, pL = (contact(xc + shift + half, mR, kR, L, r, S, E),
                   contact(xc + shift - half, mL, kL, L, r, S, E))
     return pR, pL
@@ -313,16 +316,16 @@ def shifted(P, t_samples):
             - (f + 1) * f * (f - 2) / 2 * g(1) + (f + 1) * f * (f - 1) / 6 * g(2))
 
 
-def stylus_path(mR, mL, dx, d_deg, e_deg, L, r, hta=0.0, zen=0.0):
+def stylus_path(mR, mL, dx, d_deg, e_deg, L, r, hta=0.0, zen=0.0, tdl=1.0):
     """Both walls solved together.  VTA error couples them through the vertical stylus motion, HTA error through
     the lateral motion; tip yaw (HTA + zenith) gives each wall its own skew and a timing offset between the walls."""
-    kR, kL, half, tv, th = tip_terms(d_deg, e_deg, hta, zen, L)
+    kR, kL, half, tv, th = tip_terms(d_deg, e_deg, hta, zen, L, tdl)
     P0R, P0L = erode(mR, dx, L * kR, r), erode(mL, dx, L * kL, r)
     pR, pL = P0R, P0L
     if tv != 0.0 or th != 0.0 or half != 0.0:
         h = half / dx
         for _ in range(2):
-            t = (tv * C45 * (pR + pL) + th * C45 * (pR - pL)) / dx
+            t = (tv * C45 * (pR + pL) - th * C45 * (pR - pL)) / dx
             pR, pL = shifted(P0R, t + h), shifted(P0L, t - h)
     return pR, pL
 
@@ -408,7 +411,7 @@ def aa_filter(K):
     return firwin(80 * K + 1, 0.985 / K, window=("kaiser", 9.0))
 
 
-def generate_distortion(x, fs, d_deg, e_deg, L, r, vrec, fs_cms, riaa, quality, full, progress=None, hta=0.0, zen=0.0):
+def generate_distortion(x, fs, d_deg, e_deg, L, r, vrec, fs_cms, riaa, quality, full, progress=None, hta=0.0, zen=0.0, tdl=1.0):
     """x: (n, 2) audio, columns L, R, full scale = 1.  Returns the added distortion signal, same shape.
 
     The input is taken as the ideal playback signal.  It is converted to groove velocity (RIAA recording curve
@@ -438,7 +441,7 @@ def generate_distortion(x, fs, d_deg, e_deg, L, r, vrec, fs_cms, riaa, quality, 
         seg = np.pad(disp[a:b2], ((padl, padr), (0, 0)), mode="edge")
         mR = resample_poly(seg[:, 1], K, 1, window=hf)                                # right wall   mR = +dR
         mL = -resample_poly(seg[:, 0], K, 1, window=hf)                               # left wall    mL = -dL
-        pR, pL = stylus_path(mR, mL, dx, d_deg, e_deg, L, r, hta, zen)
+        pR, pL = stylus_path(mR, mL, dx, d_deg, e_deg, L, r, hta, zen, tdl)
         if full:
             qR, qL = mR, mL
         else:
@@ -490,6 +493,63 @@ def thd_lines(sig, fs, f0, nmax, rel=0.03):
         return None
     h = [pk(k * p1, 0.004)[0] for k in range(2, nmax + 1) if k * p1 < 0.45 * fs]
     return float(np.sqrt(np.sum(np.square(h))) / a1)
+
+
+def locate_peak(sig, fs, f0, rel=0.03):
+    """Frequency [Hz] and flat-top amplitude of the strongest line within +-rel of f0."""
+    n = len(sig)
+    w = flattop(n)
+    S = np.abs(np.fft.rfft(sig * w)) * 2.0 / w.sum()
+    fr = np.fft.rfftfreq(n, 1.0 / fs)
+    m = (fr > f0 * (1 - rel)) & (fr < f0 * (1 + rel))
+    i = int(np.argmax(np.where(m, S, 0.0)))
+    return float(fr[i]), float(S[i])
+
+
+def tone_phasor(sig, fs, f):
+    """Complex amplitude of the component at frequency f (Hann window over the whole segment)."""
+    n = len(sig)
+    t = np.arange(n) / fs
+    w = np.hanning(n)
+    return 2.0 * np.sum(sig * w * np.exp(-2j * np.pi * f * t)) / np.sum(w)
+
+
+def channel_analysis(x, fs, f1, f2, L, vrec):
+    """L/R timing and level at both tones, and where the f2 +- f1 sidebands sit (mono sum or difference signal).
+    Delay > 0 means the right channel leads the left (relative to the ideal channel relation: in phase for a
+    lateral file, opposite for a vertical file)."""
+    Lc, Rc = x[:, 0], x[:, 1]
+    mid, side = 0.5 * (Lc + Rc), 0.5 * (Lc - Rc)
+    vert = np.sqrt(np.mean(side ** 2)) > np.sqrt(np.mean(mid ** 2))
+    sgn = -1.0 if vert else 1.0
+    main = side if vert else mid
+    out = dict(vertical=bool(vert))
+    tones = []
+    for f0 in (f1, f2):
+        fp, a = locate_peak(main, fs, f0)
+        if a < 1e-6:
+            tones.append(None)
+            continue
+        pl, pr = tone_phasor(Lc, fs, fp), tone_phasor(Rc, fs, fp)
+        dphi = float(np.angle(pr / (sgn * pl)))
+        dt = dphi / (2 * np.pi * fp)
+        sin_psi = dt * vrec / (L * C45) if L > 0 else float("nan")
+        tones.append(dict(f=fp, level_db=float(20 * np.log10(abs(pr) / max(abs(pl), 1e-12))), phase=float(np.degrees(dphi)),
+                          delay_us=dt * 1e6, yaw=(float(np.degrees(np.arcsin(sin_psi))) if abs(sin_psi) <= 1 else float("nan"))))
+    out["tones"] = tones
+    # sideband split
+    a2m, lom, upm = imd_first_order(main, fs, f1, f2)
+    ref = a2m
+    rows = {}
+    if ref > 1e-9:
+        for nm, sg in (("Mono sum (L+R)/2", mid), ("Difference (L-R)/2", side)):
+            a2, lo, up = imd_first_order(sg, fs, f1, f2)
+            f1p, a1 = locate_peak(main, fs, f1)
+            _, h2 = locate_peak(sg, fs, 2 * f1p, rel=0.02)
+            rows[nm] = dict(lo=lo / ref, up=up / ref, hd2=h2 / max(locate_peak(main, fs, f1)[1], 1e-12))
+    out["split"] = rows
+    out["ref"] = ref
+    return out
 
 
 def modulation_type(x):
@@ -1072,6 +1132,7 @@ with tabw:
                                    "Test signal: 1 kHz tone"], key="wav_src")
     is_up = src_kind.startswith("Upload")
     raw, winfo, up = None, None, None
+    lat_like = False
     if is_up:
         up = st.file_uploader("WAV file (PCM 8/16/24/32-bit or float; mono or stereo)", type=["wav", "wave"],
                               key="wav_up")
@@ -1095,6 +1156,7 @@ with tabw:
             pk_ = wav_segment(raw, winfo, int(t0_ * winfo["fs"]), int(min(len_, 10.0) * winfo["fs"]))
             pk_ = np.repeat(pk_[:, :1], 2, axis=1) if pk_.shape[1] == 1 else pk_[:, :2]
             mk_, mr_ = modulation_type(pk_)
+            lat_like = bool(mk_ != "vertical" and mk_ != "silent" and mr_ < 0.0)
             st.caption(f"Detected modulation: {MOD_LABEL[mk_]}" + (f" (side/mid {mr_:+.0f} dB)" if mk_ != "silent" else "")
                        + (". Mono file: both walls get the same signal." if winfo["ch"] == 1 else "."))
     else:
@@ -1142,6 +1204,12 @@ with tabw:
                                              "(out of phase) file stays out of phase; stereo files are unchanged. "
                                              "Stereo cartridge: left and right carry their own distortion, so a mono "
                                              "file gets a small difference signal (even-order products have opposite sign).")
+    tdl_on = st.checkbox("Include the channel timing offset of the tip yaw (HTA + zenith)", value=True, key="wav_tdl",
+                         help="On: the model delays one channel against the other by L cos45 sin(yaw) / groove speed, "
+                              "and the correction removes that offset. Off: only the wall skew and the HTA phase "
+                              "modulation are used. Use Off when the L/R time offset of the file may be in the record "
+                              "itself (cutter or lacquer) and should not be re-timed.")
+    tdl = 1.0 if tdl_on else 0.0
     full_w = st.radio("Distortion to remove" if corr else "Distortion to add", ["SRA/VTA mismatch only", "Tracing + mismatch (full stylus model)"],
                       key="wav_full", help="Mismatch only: the difference between the current angles and matched "
                                            "angles with the same stylus. Full: also the tracing distortion of the ridge radius.")
@@ -1150,9 +1218,240 @@ with tabw:
     fmt = q2.selectbox("Output format", ["24-bit PCM", "16-bit PCM", "32-bit float"], key="wav_fmt")
     dgain = q3.selectbox("Correction-only file gain [dB]" if corr else "Distortion-only file gain [dB]", [0, 10, 20, 30, 40], key="wav_dg")
 
+    # ------------------------------------------------------------------ channel timing and phase analysis
+    with st.expander("Channel timing and phase analysis (HTA / zenith evaluation)"):
+        can_an = is_up and raw is not None and winfo is not None
+        if not can_an:
+            st.info("Upload a WAV file with a two-tone band to analyse the channel timing and where the sidebands sit.")
+        else:
+            rev_a = 60.0 / rpm
+            st.caption(
+                "Measures the left/right timing and level at the two tones and splits the f2 \u00b1 f1 sidebands between the "
+                "mono sum and the difference signal. Delay is the right channel against the left, relative to the ideal "
+                "relation (in phase for a lateral file, opposite for a vertical file); **positive = right channel leads**. "
+                "Tip yaw (HTA + zenith) gives a constant time offset L\u00b7cos45\u00b7sin(yaw) / groove speed; a record or "
+                "cutter offset can look the same, so use this together with the sidebands below.")
+            aa, ab, ac, ad = st.columns(4)
+            dmax_a = float(max(dur_tot - 1.0, 0.0))
+            an_t0 = aa.number_input("Start [s]", 0.0, dmax_a, float(min(t0_, dmax_a)), 0.5, key="an_t0")
+            an_nrev = int(ab.selectbox("Revolutions", [1, 2, 3, 4], index=1, key="an_nrev"))
+            an_f1 = ac.number_input("f1 [Hz]", 20.0, 5000.0, 400.0, 10.0, key="an_f1")
+            an_f2 = ad.number_input("f2 [Hz]", 500.0, 20000.0, 4000.0, 10.0, key="an_f2")
+            fs_a = winfo["fs"]
+            sg_a = wav_segment(raw, winfo, int(an_t0 * fs_a), int(an_nrev * rev_a * fs_a))
+            xa_ = np.repeat(sg_a[:, :1], 2, axis=1) if sg_a.shape[1] == 1 else sg_a[:, :2]
+            if len(xa_) < 4096:
+                st.warning("The excerpt is too short.")
+            else:
+                ca_ = channel_analysis(xa_, fs_a, an_f1, an_f2, L, vrec)
+                good = [t_ for t_ in ca_["tones"] if t_ is not None]
+                if len(good) == 0:
+                    st.warning("No tones found near f1 and f2 in this excerpt.")
+                else:
+                    ref_txt = "opposite (vertical file)" if ca_["vertical"] else "in phase (lateral file)"
+                    rows_a = [{"Tone": f"f{k_ + 1}", "Frequency [Hz]": f"{t_['f']:.1f}", "R vs L level [dB]": f"{t_['level_db']:+.2f}",
+                               f"R vs L phase, re {ref_txt} [\u00b0]": f"{t_['phase']:+.2f}",
+                               "Delay R re L [\u00b5s]": f"{t_['delay_us']:+.2f}",
+                               "Yaw implied by the delay [\u00b0]": (f"{t_['yaw']:+.2f}" if np.isfinite(t_["yaw"]) else "-")}
+                              for k_, t_ in enumerate(ca_["tones"]) if t_ is not None]
+                    st.dataframe(rows_a, use_container_width=True, hide_index=True)
+                    pred_us = 1e6 * L * C45 * np.sin(np.radians(hta + zen)) / vrec if vrec > 0 else 0.0
+                    st.caption(f"The sidebar yaw (HTA {hta:+.2f}\u00b0 + zenith {zen:+.2f}\u00b0 = {hta + zen:+.2f}\u00b0) gives a model delay of "
+                               f"{pred_us:+.2f} \u00b5s at {rad:g} mm.")
+                    if len(good) == 2:
+                        d1_, d2_ = good[0]["delay_us"], good[1]["delay_us"]
+                        if abs(d1_ - d2_) > 0.3 * max(abs(d1_), abs(d2_), 1.0):
+                            st.warning(f"The delay differs between the tones ({d1_:+.1f} \u00b5s and {d2_:+.1f} \u00b5s), so it is not a "
+                                       "pure time delay. A tip yaw gives the same delay at every frequency. A frequency-dependent "
+                                       "offset points to the cartridge, the electronics or the record rather than to yaw.")
+                        else:
+                            st.caption(f"The delay is about the same at both tones ({d1_:+.1f} and {d2_:+.1f} \u00b5s), as for a pure time offset.")
+                    if ca_["split"]:
+                        sp_rows = [{"Signal": nm_, "Lower f2-f1": both(20 * np.log10(max(v_["lo"], 1e-9))),
+                                    "Upper f2+f1": both(20 * np.log10(max(v_["up"], 1e-9))),
+                                    "Sum": both(20 * np.log10(max(v_["lo"] + v_["up"], 1e-9))),
+                                    "2nd harmonic of f1": both(20 * np.log10(max(v_["hd2"], 1e-9)))}
+                                   for nm_, v_ in ca_["split"].items()]
+                        st.dataframe(sp_rows, use_container_width=True, hide_index=True)
+                        st.caption(("For a lateral file: sidebands from the wall skew and tracing (SRA error, zenith, ridge) are "
+                                    "common to both walls and land in the **difference** signal, while the HTA phase modulation "
+                                    "moves both channels the same way and lands in the **mono sum**. " if not ca_["vertical"] else
+                                    "For a vertical file the roles are mirrored. ") +
+                                   "All values are relative to the carrier of the main (mono or difference) signal. "
+                                   "Crosstalk and an L/R level mismatch also put sidebands in the other signal.")
+
+    # ------------------------------------------------------------------ fit SRA / VTA / HTA / zenith to the file
+    with st.expander("Fit SRA, VTA, HTA and zenith to this file (minimise the IMD sidebands)"):
+        can_fit = is_up and raw is not None and winfo is not None
+        if not can_fit:
+            st.info("Upload a WAV file with a two-tone IMD band (for example a test-record band) to use the fit.")
+        else:
+            rev_s = 60.0 / rpm
+            st.caption(
+                f"Searches the angle errors that leave the lowest f2 \u00b1 f1 sideband sum after the correction below, "
+                f"using the radius ({rad:g} mm), contact length, ridge radius, level ({fs_cms:g} cm/s), RIAA setting and "
+                f"cut angles set here and in the sidebar. These are never changed by the fit. Angles that are not ticked "
+                f"keep their sidebar values (zenith {zen:+.2f}\u00b0, HTA {hta:+.2f}\u00b0). Positive HTA and zenith = right "
+                f"channel leads the left. One revolution is {rev_s:.2f} s at {rpm:g} rpm; the fit measures over whole "
+                f"revolutions so that eccentricity and warp average out.")
+            fa, fb, fc, fd = st.columns(4)
+            dmax_ = float(max(dur_tot - 1.0, 0.0))
+            ft0 = fa.number_input("Excerpt start [s]", 0.0, dmax_, float(min(t0_, dmax_)), 0.5, key="fit_t0")
+            nrev = int(fb.selectbox("Revolutions", [1, 2, 3], index=0, key="fit_nrev",
+                                    help="Whole revolutions measured. More revolutions are slower and more robust."))
+            ff1 = fc.number_input("f1, low tone [Hz]", 20.0, 5000.0, 400.0, 10.0, key="fit_f1")
+            ff2 = fd.number_input("f2, high tone [Hz]", 500.0, 20000.0, 4000.0, 10.0, key="fit_f2",
+                                  help="Nominal values; the actual tone peaks within 3 % are located automatically.")
+            g1_, g2_, g3_, g4_ = st.columns(4)
+            fit_sra = g1_.checkbox("Fit SRA error", value=True, key="fit_sra", disabled=rigid,
+                                   help="Disabled when playback SRA is linked to VTA.")
+            fit_vta = g2_.checkbox("Fit VTA error", value=not lat_like, key="fit_vta_" + ("lat" if lat_like else "vert"),
+                                   help="A lateral (mono) file has almost no VTA sensitivity, so this is off by default there.")
+            fit_hta = g3_.checkbox("Fit HTA", value=True, key="fit_hta")
+            fit_zen = g4_.checkbox("Fit zenith", value=False, key="fit_zen",
+                                   help="HTA and zenith both act through the tip yaw (wall skew and channel timing); only HTA "
+                                        "adds the phase modulation. Fitting both separates them only through that small "
+                                        "term, so fit one of them unless the phase modulation is clearly measurable.")
+            h1_, h2_ = st.columns(2)
+            frange = float(h1_.number_input("Search range around the sidebar values [\u00b1\u00b0]", 0.5, 10.0, 3.0, 0.5, key="fit_rng",
+                                            help="The fit stays within this distance of the current sidebar errors (HTA and "
+                                                 "zenith: at most 5\u00b0 from zero). With several free angles on one excerpt the "
+                                                 "fit can otherwise drift to implausible angles that only suit that excerpt. "
+                                                 "Set the sidebar to your best estimate first."))
+            maxev = int(h2_.number_input("Max evaluations", 10, 150, 40, 10, key="fit_max",
+                                         help="Each evaluation is a full correction of the excerpt (3 passes, Fast accuracy)."))
+            fit_free = [fit_sra and not rigid, fit_vta, fit_hta, fit_zen]
+            fit_start = (d_err, e_err, hta, zen)
+            names_f = ["SRA error", "VTA error", "HTA", "Zenith"]
+            if st.button("Run the fit", key="fit_go", disabled=not any(fit_free)):
+                from scipy.optimize import minimize
+                fs_f = winfo["fs"]
+                n_f = int((nrev * rev_s + 0.4) * fs_f)
+                sg_ = wav_segment(raw, winfo, int(ft0 * fs_f), n_f)
+                xf = np.repeat(sg_[:, :1], 2, axis=1) if sg_.shape[1] == 1 else sg_[:, :2]
+                m0_ = int(0.2 * fs_f)
+                win_f = slice(m0_, min(m0_ + int(nrev * rev_s * fs_f), len(xf)))
+                mt_f, _ = modulation_type(xf)
+
+                def proj_f(o_):
+                    if keep_mod.startswith("Same") and mt_f == "mono":
+                        m_ = 0.5 * (o_[:, 0] + o_[:, 1])
+                        return np.stack([m_, m_], axis=1)
+                    if keep_mod.startswith("Same") and mt_f == "vertical":
+                        d_ = 0.5 * (o_[:, 0] - o_[:, 1])
+                        return np.stack([d_, -d_], axis=1)
+                    return o_
+
+                def imd_f(z_):
+                    v_ = []
+                    for ch_ in (0, 1):
+                        a2_, lo_, up_ = imd_first_order(z_[win_f, ch_], fs_f, ff1, ff2)
+                        if a2_ > 1e-9:
+                            v_.append(100.0 * (lo_ + up_) / a2_)
+                    return float(np.mean(v_)) if v_ else float("nan")
+
+                cache, cnt = {}, [0]
+                prog_f = st.progress(0.0, text="Fitting ...")
+
+                def corrected(vals_):
+                    d_e, e_e, h_e, z_e = vals_
+                    de_ = exact_angle(d_e, float(cut_sra) - 90.0)
+                    ee_ = exact_angle(e_e, float(cut_vta))
+                    z_ = xf
+                    for _ in range(3):
+                        o_, _g = generate_distortion(z_, fs_f, de_, ee_, L, r_t, vrec, fs_cms, riaa_w, "Fast",
+                                                     full_w.startswith("Tracing"), None, h_e, z_e, tdl)
+                        z_ = xf - proj_f(o_)
+                    return z_
+
+                def fobj(vals_):
+                    key_ = tuple(round(float(v_), 3) for v_ in vals_)
+                    if key_ not in cache:
+                        cnt[0] += 1
+                        cache[key_] = imd_f(corrected(key_))
+                        best_ = min(cache.values())
+                        prog_f.progress(min(cnt[0] / (maxev + 9), 1.0),
+                                        text=f"Evaluation {cnt[0]}, best sideband sum so far {best_:.2f} %")
+                    return cache[key_]
+
+                def full_vec(p_):
+                    it_ = iter(p_)
+                    return [next(it_) if fr_ else fs0_ for fr_, fs0_ in zip(fit_free, fit_start)]
+
+                in_imd = imd_f(xf)
+                if not np.isfinite(in_imd):
+                    prog_f.empty()
+                    st.error("The f2 tone was not found in this excerpt. Check the start time and f1, f2.")
+                else:
+                    st_all = [min(1.0, 0.5 * frange), min(0.7, 0.5 * frange), min(0.7, 0.5 * frange), min(0.7, 0.5 * frange)]
+                    lo_b = [fit_start[0] - frange, fit_start[1] - frange, max(fit_start[2] - frange, -5.0), max(fit_start[3] - frange, -5.0)]
+                    hi_b = [fit_start[0] + frange, fit_start[1] + frange, min(fit_start[2] + frange, 5.0), min(fit_start[3] + frange, 5.0)]
+                    p0_ = [v_ for v_, fr_ in zip(fit_start, fit_free) if fr_]
+                    st_ = [s_ for s_, fr_ in zip(st_all, fit_free) if fr_]
+                    simplex = np.array([p0_] + [[p0_[j] + (st_[j] if j == i else 0.0) for j in range(len(p0_))]
+                                                for i in range(len(p0_))])
+                    res_f = minimize(lambda p_: fobj(full_vec(p_)), p0_, method="Nelder-Mead",
+                                     bounds=[(lo, hi) for lo, hi, fr_ in zip(lo_b, hi_b, fit_free) if fr_],
+                                     options=dict(maxfev=maxev, xatol=0.05, fatol=0.02, initial_simplex=simplex))
+                    best_v = full_vec(res_f.x)
+                    best_i = fobj(best_v)
+                    sens = {}
+                    for k_, (nm_, fr_) in enumerate(zip(names_f, fit_free)):
+                        if fr_:
+                            lo_v, hi_v = list(best_v), list(best_v)
+                            lo_v[k_] -= 0.5
+                            hi_v[k_] += 0.5
+                            sens[nm_] = (fobj(lo_v), fobj(hi_v))
+                    st_imd = fobj(list(fit_start))
+                    prog_f.empty()
+                    st.session_state["fit_res"] = dict(
+                        best=best_v, start=list(fit_start), free=fit_free, best_imd=best_i, in_imd=in_imd,
+                        start_imd=st_imd, lo=lo_b, hi=hi_b, sens=sens, n=cnt[0],
+                        cut_sra=float(cut_sra), cut_vta=float(cut_vta), nrev=nrev, t0=ft0)
+            fr_ = st.session_state.get("fit_res")
+            if fr_ is not None and len(fr_["best"]) == 4:
+                bv, fl_ = fr_["best"], fr_["free"]
+                rows_f = []
+                for k_, nm_ in enumerate(["SRA error [\u00b0]", "VTA error [\u00b0]", "HTA [\u00b0]", "Zenith [\u00b0]"]):
+                    pb_ = ("" if k_ >= 2 else f"{(fr_['cut_sra'] if k_ == 0 else fr_['cut_vta']) + bv[k_]:.2f}")
+                    sv_ = fr_["sens"].get(names_f[k_])
+                    rows_f.append({"Parameter": nm_, "Fitted": f"{bv[k_]:+.2f}" if fl_[k_] else f"{bv[k_]:+.2f} (fixed)",
+                                   "Playback angle [\u00b0]": pb_,
+                                   "IMD at -0.5\u00b0": f"{sv_[0]:.2f} %" if sv_ else "-",
+                                   "IMD at +0.5\u00b0": f"{sv_[1]:.2f} %" if sv_ else "-"})
+                st.dataframe(rows_f, use_container_width=True, hide_index=True)
+                edge_ = [nm_ for k_, nm_ in enumerate(names_f)
+                         if fl_[k_] and (abs(bv[k_] - fr_["lo"][k_]) < 0.1 or abs(bv[k_] - fr_["hi"][k_]) < 0.1)]
+                if edge_:
+                    st.warning("At the edge of the search range: " + ", ".join(edge_) + ". The true minimum for this excerpt "
+                               "may lie further out, but a value far from what you know (for example the measured VTA "
+                               "error) is more likely to suit only this excerpt. Widen the range or hold that angle fixed "
+                               "at the value you trust, then run again; a fit over 2 or 3 revolutions is more reliable.")
+                st.markdown(f"Sideband sum (mean of L and R): input **{fr_['in_imd']:.2f} %**, at the starting values "
+                            f"**{fr_['start_imd']:.2f} %**, corrected at the fitted "
+                            f"angles **{fr_['best_imd']:.2f} %** ({fr_['n']} evaluations, {fr_['nrev']} revolution(s) from "
+                            f"{fr_['t0']:g} s). The last two columns show how fast the sum rises when one angle is moved "
+                            f"by 0.5\u00b0: a small rise means the angle is poorly determined (a flat valley).")
+                st.caption("These are effective angles: they also absorb anything the model leaves out (vinyl compliance, "
+                           "cutter effects, cartridge response), SRA and yaw trade against each other, and a wrong "
+                           "radius or level gives a different but equally good-looking fit.")
+
+                def _apply_fit(bv_, fl_, cs_, cv_):
+                    if fl_[0]:
+                        st.session_state["sra_val"] = float(cs_ + bv_[0])
+                    if fl_[1]:
+                        st.session_state["vta_val"] = float(cv_ + bv_[1])
+                    if fl_[2]:
+                        st.session_state["hta_val"] = float(bv_[2])
+                    if fl_[3]:
+                        st.session_state["zen_val"] = float(bv_[3])
+
+                st.button("Apply the fitted values to the sidebar", key="fit_apply", on_click=_apply_fit,
+                          args=(bv, fl_, fr_["cut_sra"], fr_["cut_vta"]))
+
     ready = (not is_up) or (raw is not None and winfo is not None)
     sig_w = (src_kind, (up.name, up.size, t0_, len_) if (is_up and up is not None) else (tl if not is_up else None),
-             d_eff, e_eff, hta, zen, L, r_t, vrec, riaa_w, fs_cms, full_w, quality, fmt, dgain, keep_mod, op, strength, passes)
+             d_eff, e_eff, hta, zen, tdl, L, r_t, vrec, riaa_w, fs_cms, full_w, quality, fmt, dgain, keep_mod, op, strength, passes)
     go = st.button("Generate corrected WAV" if corr else "Generate distorted WAV", type="primary", disabled=not ready, key="wav_go")
     if go and ready:
         if is_up:
@@ -1194,7 +1493,7 @@ with tabw:
                                               full_w.startswith("Tracing"),
                                               progress=lambda p_: bar.progress(min(lo_ + (hi_ - lo_) * float(p_), 1.0),
                                                                                text=f"Simulating the stylus, pass {k_ + 1} of {passes} ..."),
-                                              hta=hta, zen=zen)
+                                              hta=hta, zen=zen, tdl=tdl)
                 return project(o_), gi_
 
             if corr:
@@ -1426,11 +1725,11 @@ with tab4:
 - **Limits:** the stylus is rigid (no vinyl compliance), so mismatch terms are upper bounds, particularly at low
   levels. The groove is assumed to be cut so that the cut angles reproduce it cleanly. Levels are groove velocities
   per wall (peak). Tracing distortion at zero error comes from the {r_t:g} \u00b5m ridge radius only.
-- **HTA and zenith signs are provisional.** The skew depends only on the size of the tip yaw, so the wall terms do not
-  depend on the sign. The sign of the HTA phase modulation and of the channel timing offset (which channel is early)
-  is a convention that has not yet been checked against a measurement, so use the sign of your measured offset to
-  decide which way to enter it. Elliptical-tip tracing changes and the 1/cos(yaw) wall steepness (under 0.5 % at 5\u00b0)
-  are not modelled.
+- **Sign of HTA and zenith:** positive means the **right channel leads the left** in time (the right contact point is ahead
+  along the groove, tip yawed so that the right wall is read earlier). The HTA phase modulation uses the same yaw, so a
+  lateral motion toward the right wall moves the stylus forward for positive HTA. The wall skew depends only on the size of
+  the yaw. The sign is a definition of the model, not yet checked against a measured cartridge. Elliptical-tip tracing
+  changes and the 1/cos(yaw) wall steepness (under 0.5 % at 5\u00b0) are not modelled.
 """)
 
 # ----------------------------------------------------------------------------- footer

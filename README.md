@@ -1,6 +1,6 @@
 # Stylus SRA / VTA mismatch distortion Emulator&Corrector
 
-Streamlit app (`app.py`, REV27) that simulates a rigid line-contact stylus (MicroRidge-like) riding a
+Streamlit app (`app.py`, REV29) that simulates a rigid line-contact stylus (MicroRidge-like) riding a
 modulated 45/45 groove, with the playback **SRA** (stylus rake angle) and **VTA** set independently
 of the cutting angles. It computes harmonic and intermodulation distortion numerically.
 
@@ -13,6 +13,8 @@ of the cutting angles. It computes harmonic and intermodulation distortion numer
   (velocity or displacement, range adjustable, default 200 to 6000 Hz for 400 Hz + 4 kHz) shows the carrier, the LF
   tone and the sidebands. Interaction products are
   separated from each tone's own harmonics (important when f2 is a harmonic of f1, e.g. 400 Hz / 4 kHz).
+- **Channel timing and phase analysis** (WAV tab): L/R delay at f1 and f2 (positive = right leads), implied tip yaw, and the split of the f2 +/- f1 sidebands between mono sum and difference signal, for lateral and vertical bands (HTA / zenith evaluation).
+- **Fit angles** (WAV tab): searches SRA error, VTA error, HTA and optionally zenith that minimise the f2 +/- f1 sideband sum of the corrected file over whole record revolutions, within a search range, with the radius, level and cut angles fixed.
 - **Sweeps**: 2nd harmonic vs frequency (matched, SRA only, VTA only, HTA + zenith only, all) and an SRA x VTA error map.
 - **WAV distortion generator**: upload a WAV (or use a test signal) and get the file back with the distortion that
   the chosen SRA/VTA errors cause, plus a distortion-only file, in-page playback, RMS figures in dB and % and a
@@ -34,7 +36,7 @@ of the cutting angles. It computes harmonic and intermodulation distortion numer
 | SRA error | Tilts the contact line (length L along the wall): forward skew w = L cos45 (tan(SRA_play - 90) - tan(SRA_cut - 90)) |
 | VTA error | Tilts the stylus motion axis: a vertical excursion also moves the stylus forward by (tan VTA_play - tan VTA_cut) x excursion (exact form; zero for pure lateral modulation) |
 | HTA error | Cartridge yaw: a lateral excursion also moves the stylus forward by tan(HTA) x excursion (phase modulation, zero for pure vertical modulation) |
-| Zenith error | Tip turned against the cantilever: no phase modulation. Tip yaw = HTA + zenith skews the two walls oppositely, w = L cos45 (tan SRA error +/- sin yaw), and offsets the channels in time by L cos45 sin(yaw) / groove speed. Signs are provisional |
+| Zenith error | Tip turned against the cantilever: no phase modulation. Tip yaw = HTA + zenith skews the two walls oppositely, w = L cos45 (tan SRA error +/- sin yaw), and offsets the channels in time by L cos45 sin(yaw) / groove speed. Positive HTA or zenith = right channel leads the left |
 | Contact | Rigid: the stylus rides the envelope of the wall under the contact line and ridge radius |
 | Coupling | Both walls solved together |
 
