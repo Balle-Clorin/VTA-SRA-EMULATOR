@@ -6,6 +6,8 @@ reference tone, row 1, is skipped and the bands are identified by their tones an
 White and Gust peak velocity, fits the tip angles that leave the lowest f2 +- f1 sidebands after
 correction, and writes one row per band to a CSV file. sideb_select.py then selects and plots.
 
+    Input: stereo WAV, 8/16/24/32-bit integer or float, any sample rate (tested: 16/48k, 24/48k, 24/96k).
+
     python sideb_batch.py side_b.wav --app app.py --out sideb_results.csv [--tracks 2,3,6] [--jobs 2]
 
 Lateral bands: HTA is fitted (SRA error held at 0, it is almost undetermined in a lateral band).
@@ -73,10 +75,24 @@ def load_engine(app_path):
 
 # ----------------------------------------------------------------------------- segmentation
 def read_wav(path):
-    w = wave.open(path)
-    fs, n, ch = w.getframerate(), w.getnframes(), w.getnchannels()
-    x = np.frombuffer(w.readframes(n), dtype="<i2").reshape(-1, ch).astype(np.float32) / 32768.0
-    return fs, x
+    """Stereo WAV of any common type: 8/16/24/32-bit integer or 32/64-bit float, any sample rate.
+    Returns (fs, x) with x float32, shape (n, 2), full scale = 1.0."""
+    from scipy.io import wavfile
+    fs, d = wavfile.read(path)
+    if d.ndim != 2 or d.shape[1] < 2:
+        raise SystemExit("the recording must be a stereo WAV file (found %s)" % (d.shape,))
+    d = d[:, :2]
+    if d.dtype == np.uint8:
+        x = (d.astype(np.float32) - 128.0) / 128.0
+    elif d.dtype == np.int16:
+        x = d.astype(np.float32) / 32768.0
+    elif d.dtype == np.int32:          # 24-bit files arrive left-justified in int32, so the scale is the same
+        x = (d.astype(np.float64) / 2147483648.0).astype(np.float32)
+    elif d.dtype in (np.float32, np.float64):
+        x = d.astype(np.float32)
+    else:
+        raise SystemExit("unsupported WAV sample type %s" % d.dtype)
+    return fs, np.ascontiguousarray(x)
 
 
 def find_bands(x, fs, thr=0.03, min_len=8.0, step=0.25):
