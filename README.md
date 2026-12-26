@@ -1,6 +1,6 @@
 # Stylus SRA / VTA mismatch distortion Emulator&Corrector
 
-Streamlit app (`app.py`, REV31) that simulates a rigid line-contact stylus (MicroRidge-like) riding a
+Streamlit app (`app.py`, REV32) that simulates a rigid line-contact stylus (MicroRidge-like) riding a
 modulated 45/45 groove, with the playback **SRA** (stylus rake angle) and **VTA** set independently
 of the cutting angles. It computes harmonic and intermodulation distortion numerically.
 
@@ -69,10 +69,25 @@ PolyForm Noncommercial License 1.0.0 (noncommercial use only), see `LICENSE`. Th
 and the WAV files it writes (text tag) carry the notice.
 Required Notice: Copyright 2026 Erik (https://github.com/Balle-Clorin)
 
+- **Angle from the raw IMD (REV32)**: new box in the WAV tab. It gives the VTA error of a vertical two-tone band, or the size of the HTA of a lateral band, directly from the measured sidebands (no fit). It is an upper bound (all the IMD is assumed to come from that one angle). Lateral values take their sign from the tonearm tracking error. Optionally enter the band's known velocity from the test record's table instead of the 0 dBFS level.
 - **Tonearm alignment (REV31)**: optional sidebar box with effective length, pivot-to-spindle distance and offset angle (SME V defaults). It shows the arm's horizontal tracking error at the groove radius and can add it to HTA; the fit tool compares the fitted HTA with it.
 - **HTA phase-modulation sign (REV31)**: the sign of the HTA phase-modulation term was reversed against the channel timing and wall skew. Checked on two CBS STR-112 lateral bands (138 mm and 100 mm), where the fitted HTA now follows the arm tracking error with the same sign (use the tonearm box without flipping).
 
+## Run the side B tools without Streamlit
+
+The side B scripts do not use Streamlit. You need Python 3.10 or newer and these three packages:
+
+    pip install -r requirements-cli.txt
+
+Keep `app.py`, `sideb_batch.py` and `sideb_select.py` in one folder (the scripts read the calculation part of `app.py`). Then:
+
+    python sideb_batch.py side_b.wav --app app.py --out sideb_results.csv --jobs 2
+    python sideb_batch.py --channels --app app.py --out sideb_results.csv     (optional, for the diagnostics plot)
+    python sideb_select.py sideb_results.csv --out sideb_angles.png            (add --diagnostics for the engine fits)
+
+The result is `sideb_angles.png` (absolute VTA and HTA against groove radius) and `sideb_angles_table.csv`. The recording must be a stereo WAV that is not RIAA-equalised, with the right channel on the outer groove wall. The analysis of a full side takes a long time (tens of minutes on two cores), and an interrupted run can be resumed by running the same command again.
+
 ## Side B batch tools (CBS STR-112)
 
-- `sideb_batch.py`: splits a recording of side B into its bands, calibrates each from the White and Gust peak velocity and measures the IMD. For each band it gives (1) the **formula angle**, the angle that alone would produce the measured IMD (vertical bands: VTA error; lateral bands: size of the HTA), for both channels and for each channel, and (2) the engine fit of HTA (lateral) or VTA, SRA and HTA (vertical). It writes `sideb_results.csv`. It uses the engine in `app.py`, so keep the two files together. The +18 dB bands are skipped by default. `--formula-only` adds the formula columns to an existing results file without the recording.
+- `sideb_batch.py` (reads stereo WAV files of 8/16/24/32-bit integer or float type at any sample rate; tested with 16-bit/48k, 24-bit/48k and 24-bit/96k): splits a recording of side B into its bands, calibrates each from the White and Gust peak velocity and measures the IMD. For each band it gives (1) the **formula angle**, the angle that alone would produce the measured IMD (vertical bands: VTA error; lateral bands: size of the HTA), for both channels and for each channel, and (2) the engine fit of HTA (lateral) or VTA, SRA and HTA (vertical). It writes `sideb_results.csv`. It uses the engine in `app.py`, so keep the two files together. The +18 dB bands are skipped by default. `--formula-only` adds the formula columns to an existing results file without the recording.
 - `sideb_select.py`: the main plot shows the formula angles as absolute values against groove radius (VTA = reference `--cut-vta`, default 16.5, plus the deviation; HTA = reference `--cut-hta`, default 0, plus the deviation), with the tonearm tracking error for HTA and the mean VTA. It also writes `<out>_table.csv` with the deviation and the absolute angle for each band. Lateral formula values have no sign of their own, so the sign is taken from the arm theory. The formula assumes all IMD comes from that one angle, so each value is an upper bound. The highest bands (above +12 dB) are left out. `--diagnostics` adds the engine fits (joint, left, right, average), the bands the engine rules drop, and the engine SRA against level panel.

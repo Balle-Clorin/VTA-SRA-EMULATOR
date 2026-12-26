@@ -33,7 +33,7 @@ import streamlit as st
 # The header is drawn before the numerical libraries are imported, so a slow first import on a
 # fresh server (e.g. matplotlib building its font cache) never leaves a blank page.
 SCRIPT_NAME = Path(__file__).name
-REV = 31
+REV = 32
 APP_TITLE = "Stylus SRA / VTA mismatch distortion Emulator&Corrector"
 LICENSE_TEXT = ("Licensed under the [PolyForm Noncommercial License 1.0.0]"
                 "(https://polyformproject.org/licenses/noncommercial/1.0.0) \u2013 noncommercial use only.  "
@@ -98,6 +98,7 @@ playback **SRA** (stylus rake angle) and **VTA** that differ from the cutting an
 - The file is the ideal playback signal. Its level is converted to groove velocity (RIAA recording curve if the file is RIAA-equalised, otherwise flat; *0 dBFS at 1 kHz = x cm/s peak per wall* sets the scale) and integrated to wall displacement. Left channel drives the left wall, right the right wall; a mono file gives a mono lateral groove.
 - The stylus path is computed on both walls together at roughly 10 to 30 times the sample rate. The contact calculation reduces exactly to a 1-D envelope: SRA error gives the ridge a flat bottom of width w = L cos45° tan(error), VTA error shifts the position by tan(error) x vertical stylus motion. It reproduces the harmonic results of the other tabs (checked against the 2-D solver to within 0.05 dB for HD2).
 - **Lateral track (HTA / zenith evaluation)**: upload the lateral band (identical or nearly identical channels). *Channel timing and phase analysis* gives the L/R delay at f1 and f2 (positive = right leads), the yaw it would imply, and where the f2 \u00b1 f1 sidebands sit: wall skew and tracing (SRA error, zenith, ridge) land in the difference signal, the HTA phase modulation in the mono sum. A yaw gives the same delay at every frequency, so a delay that differs between the tones is not yaw. For a simulation, use the test signal with the sidebar Signal set to Mono lateral and *Add*, then compare. In the correction, untick *Include the channel timing offset* if the L/R offset may be in the record and should not be re-timed. VTA has almost no effect on a lateral file.
+- **Angle from the raw IMD (REV32)**: in the WAV tab, the *Angle from the raw IMD* box gives the VTA error of a vertical two-tone band, or the size of the HTA of a lateral band, directly from the measured f2 \u00b1 f1 sidebands, with no fit and no waiting: sideband sum / f2 = (f2/f1) \u00d7 (tan difference) \u00d7 \u221a2 \u00d7 f1 peak wall velocity / groove speed. It needs the radius, the cut VTA and the level (0 dBFS = X cm/s, or the known band velocity from the test record's table), so set them to the real values first. It assumes that all the IMD comes from that one angle, so it is an upper bound. A lateral file has no sign of its own, so the sign is taken from the tonearm tracking error. On the CBS STR-112 record it gave a steady VTA error of about +4\u00b0 at every radius and levels, and HTA values that follow the arm tracking error, where the free fit trades SRA against VTA.
 - **Fit the angles to a file**: in the WAV tab, the *Fit SRA, VTA, HTA and zenith* box searches the SRA error, VTA error, HTA and optionally zenith that leave the lowest f2 \u00b1 f1 sideband sum after the correction, over whole revolutions of the record (1.8 s at 33\u2153 rpm). The radius, level, RIAA setting, contact length, ridge radius, cut angles and sidebar zenith are not changed by the fit, so set them to the real values first. The fit stays within a search range around the sidebar values and warns when it ends at the edge. The result is an effective angle: it also absorbs effects the model leaves out, SRA and yaw trade against each other, and a wrong radius or level gives a different but equally good fit. *Apply* copies the values into the sidebar.
 - **Correct an SRA/VTA error**: choose *Correct* as the operation. Set the sidebar Playback angles to the angles the file was played at and the Cut angles to what you want to correct to. The distortion that the error causes is estimated and subtracted, repeated for 1 to 8 passes (each pass leaves about a fifth of the previous SRA error and about 0.4 of the previous VTA error; the estimate depends on the corrected signal). SRA and VTA errors are corrected together in the same passes. VTA error exists only for vertical or stereo content; the result page shows how much the last pass still changed. Running the generator with the opposite error does not correct anything: the distortion depends on the size of the error, not its sign, so it would add a second dose. The model has a rigid stylus and overestimates real distortion, so use the strength setting (50 to 100 %) and listen.
 - **Real vertical test files (for example the CBS STR-112 400 Hz + 4 kHz band):** untick the RIAA box if the file is a raw cartridge capture (flat), and set *0 dBFS = x cm/s* so that the 400 Hz tone has the groove velocity of the record. Angle errors are always playback minus cut, taken from the sidebar (for example 20.3° played on a 16.5° cut = VTA error +3.8°).
@@ -549,6 +550,41 @@ def channel_analysis(x, fs, f1, f2, L, vrec):
             rows[nm] = dict(lo=lo / ref, up=up / ref, hd2=h2 / max(locate_peak(main, fs, f1)[1], 1e-12))
     out["split"] = rows
     out["ref"] = ref
+    return out
+
+
+def imd_angle_estimate(x, fs, f1, f2, rad_mm, rpm, fs_cms, riaa, cut_vta, pv_known=None):
+    """Angle that, acting alone, would produce the measured f2 +- f1 sidebands (phase modulation of f2 by f1).
+
+    sideband sum / f2 = (f2/f1) * dtan * U1 / v,  U1 = sqrt(2) * peak wall velocity of f1 along the modulated axis,
+    v = groove speed.  Vertical file: dtan = tan(playback VTA) - tan(cut VTA); lateral file: dtan = tan(HTA).
+    It assumes that all the IMD comes from that one angle, so it is an upper bound, and a lateral file gives the
+    size of the HTA only (the sign comes from the arm geometry).  x: (n, 2) excerpt over whole revolutions.
+    pv_known: the f1 peak velocity per wall [cm/s] from the test-record table, used instead of the 0 dBFS level."""
+    mid, side = 0.5 * (x[:, 0] + x[:, 1]), 0.5 * (x[:, 0] - x[:, 1])
+    vert = bool(np.sqrt(np.mean(side ** 2)) > np.sqrt(np.mean(mid ** 2)))
+    ref = side if vert else mid
+    f1a, _ = locate_peak(ref, fs, f1)
+    f2a, _ = locate_peak(ref, fs, f2)
+    # f1 amplitude: median over 1 s windows (wow and eccentricity smear the peak of a longer window)
+    nw = int(fs)
+    amps = [locate_peak(ref[i:i + nw], fs, f1)[1] for i in range(0, max(len(ref) - nw, 0) + 1, nw // 2)]
+    a1 = float(np.median(amps))
+    pv = (float(pv_known) if pv_known else a1 * fs_cms * (riaa_cut_gain(f1a) if riaa else 1.0))   # cm/s peak per wall
+    v = 2 * np.pi * (rad_mm / 10.0) * rpm / 60.0                          # groove speed, cm/s
+    k = (f2a / f1a) * (2.0 * C45 * pv) / v                                # IMD fraction per unit of tan difference
+    imd = []
+    for ch in (0, 1):
+        t2, lo, up = imd_first_order(x[:, ch], fs, f1, f2)
+        imd.append(100.0 * (lo + up) / t2 if t2 > 1e-9 else float("nan"))
+    out = dict(vertical=vert, f1=f1a, f2=f2a, pv_cms=float(pv), imd_L=imd[0], imd_R=imd[1],
+               imd=float(np.nanmean(imd)) if np.any(np.isfinite(imd)) else float("nan"))
+    for tag, val in (("", out["imd"]), ("_L", imd[0]), ("_R", imd[1])):
+        d = val / 100.0 / k if (np.isfinite(val) and k > 0) else float("nan")
+        if vert:
+            out["dev" + tag] = float(np.degrees(np.arctan(np.tan(np.radians(cut_vta)) + d)) - cut_vta)
+        else:
+            out["dev" + tag] = float(np.degrees(np.arctan(d)))
     return out
 
 
@@ -1311,6 +1347,77 @@ with tabw:
                                    "All values are relative to the carrier of the main (mono or difference) signal. "
                                    "Crosstalk and an L/R level mismatch also put sidebands in the other signal.")
 
+    # ------------------------------------------------------------------ angle from the raw IMD (formula)
+    with st.expander("Angle from the raw IMD (formula, instant): VTA error of a vertical band, HTA of a lateral band", expanded=is_up):
+        can_fm = is_up and raw is not None and winfo is not None
+        if not can_fm:
+            st.info("Upload a WAV file with a two-tone IMD band (for example a test-record band) to use this.")
+        else:
+            rev_f = 60.0 / rpm
+            st.caption(
+                "The angle that, acting alone, would produce the f2 \u00b1 f1 sidebands measured in the file (phase modulation "
+                "of f2 by f1). It needs no fit: sideband sum / f2 = (f2/f1) \u00d7 (tan difference) \u00d7 \u221a2 \u00d7 (f1 peak "
+                f"wall velocity) / (groove speed). It uses the radius ({rad:g} mm), the level (0 dBFS = {fs_cms:g} cm/s, "
+                f"RIAA {'on' if riaa_w else 'off'}) and the cut VTA ({cut_vta:g}\u00b0) from here and the sidebar, so set them to "
+                "the real values first: the result scales with the level calibration. A vertical file gives the VTA error "
+                "(playback minus cut); a lateral file gives the size of the HTA, and its sign is taken from the tonearm "
+                "tracking error below.")
+            ma_, mb_, mc_, md_ = st.columns(4)
+            dmax_m = float(max(dur_tot - 1.0, 0.0))
+            fm_t0 = ma_.number_input("Excerpt start [s]", 0.0, dmax_m, float(min(t0_, dmax_m)), 0.5, key="fm_t0")
+            fm_nrev = int(mb_.selectbox("Revolutions", [1, 2, 3], index=1, key="fm_nrev"))
+            fm_f1 = mc_.number_input("f1, low tone [Hz]", 20.0, 5000.0, 400.0, 10.0, key="fm_f1")
+            fm_f2 = md_.number_input("f2, high tone [Hz]", 500.0, 20000.0, 4000.0, 10.0, key="fm_f2",
+                                     help="Nominal values; the actual tone peaks within 3 % are located automatically.")
+            pk_known = float(st.number_input(
+                "Known f1 peak velocity per wall [cm/s] (0 = use the 0 dBFS level)", 0.0, 60.0, 0.0, 0.1, key="fm_pv",
+                help="Test records list the groove velocity of each band (for example CBS STR-112: 5.63 cm/s for the 400 Hz "
+                     "+6 dB band). If you enter it, the level calibration is not needed."))
+            fs_m = winfo["fs"]
+            sg_m = wav_segment(raw, winfo, int(fm_t0 * fs_m), int(fm_nrev * rev_f * fs_m))
+            xm_ = np.repeat(sg_m[:, :1], 2, axis=1) if sg_m.shape[1] == 1 else sg_m[:, :2]
+            if len(xm_) < 4096:
+                st.warning("The excerpt is too short.")
+            else:
+                fe = imd_angle_estimate(xm_, fs_m, fm_f1, fm_f2, rad, rpm, fs_cms, riaa_w, float(cut_vta), pk_known if pk_known > 0 else None)
+                if not np.isfinite(fe["imd"]):
+                    st.error("The f2 tone was not found in this excerpt. Check the start time, f1 and f2.")
+                else:
+                    if fe["vertical"]:
+                        base_ = float(cut_vta)
+                        sg_arm = 1.0
+                        what_ = "VTA"
+                    else:
+                        base_ = 0.0
+                        arm_signed = -arm_e if arm_flip else arm_e
+                        sg_arm = -1.0 if arm_signed < 0 else 1.0
+                        what_ = "HTA"
+                    rows_m = []
+                    for lab_, key_ in (("Both channels", ""), ("Left channel", "_L"), ("Right channel", "_R")):
+                        dv_ = fe["dev" + key_] * sg_arm
+                        rows_m.append({"": lab_,
+                                       "IMD [%]": f"{fe['imd' + key_ if key_ else 'imd']:.2f}",
+                                       "Deviation [\u00b0]": f"{dv_:+.2f}",
+                                       f"{what_} [\u00b0]": f"{base_ + dv_:.2f}" if fe["vertical"] else f"{dv_:+.2f}"})
+                    st.dataframe(rows_m, use_container_width=True, hide_index=True)
+                    st.markdown(
+                        f"Detected **{'vertical' if fe['vertical'] else 'lateral'}** modulation, tones at {fe['f1']:.1f} and "
+                        f"{fe['f2']:.1f} Hz, f1 peak velocity per wall {fe['pv_cms']:.2f} cm/s. "
+                        + (f"**VTA = {cut_vta:g} + {fe['dev'] :.2f} = {cut_vta + fe['dev']:.2f}\u00b0.**" if fe["vertical"] else
+                           f"**HTA = {fe['dev'] * sg_arm:+.2f}\u00b0** (size from the IMD; sign from the arm tracking error "
+                           f"{arm_signed:+.2f}\u00b0 at {rad:g} mm)."))
+                    st.caption("An upper bound: it assumes that all the IMD comes from this one angle, so SRA error, tracing "
+                               "and vinyl compliance would make the true angle smaller. On the CBS STR-112 bands the "
+                               "values came out consistent across levels and radii. The left and right channels can "
+                               "differ by a few tenths of a degree; the channel mean is the value to quote.")
+                    if fe["vertical"]:
+                        st.button("Apply this VTA to the sidebar", key="fm_apply_v", on_click=lambda v_: st.session_state.__setitem__("vta_val", float(v_)),
+                                  args=(cut_vta + fe["dev"],))
+                    else:
+                        st.button("Apply this HTA to the sidebar", key="fm_apply_h",
+                                  on_click=lambda v_: st.session_state.__setitem__("hta_val", float(v_)),
+                                  args=(fe["dev"] * sg_arm - arm_term,))
+
     # ------------------------------------------------------------------ fit SRA / VTA / HTA / zenith to the file
     with st.expander("Fit SRA, VTA, HTA and zenith to this file (minimise the IMD sidebands)"):
         can_fit = is_up and raw is not None and winfo is not None
@@ -1324,7 +1431,9 @@ with tabw:
                 f"cut angles set here and in the sidebar. These are never changed by the fit. Angles that are not ticked "
                 f"keep their sidebar values (zenith {zen:+.2f}\u00b0, HTA {hta:+.2f}\u00b0). Positive HTA and zenith = right "
                 f"channel leads the left. One revolution is {rev_s:.2f} s at {rpm:g} rpm; the fit measures over whole "
-                f"revolutions so that eccentricity and warp average out.")
+                f"revolutions so that eccentricity and warp average out. For the VTA error or the HTA alone, the "
+                f"formula estimate in the box above is the more dependable number: the free fit trades SRA against VTA, "
+                f"and on the CBS STR-112 record its SRA value grew with the band level, which a real SRA error would not.")
             fa, fb, fc, fd = st.columns(4)
             dmax_ = float(max(dur_tot - 1.0, 0.0))
             ft0 = fa.number_input("Excerpt start [s]", 0.0, dmax_, float(min(t0_, dmax_)), 0.5, key="fit_t0")
