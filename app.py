@@ -33,7 +33,7 @@ import streamlit as st
 # The header is drawn before the numerical libraries are imported, so a slow first import on a
 # fresh server (e.g. matplotlib building its font cache) never leaves a blank page.
 SCRIPT_NAME = Path(__file__).name
-REV = 33
+REV = 34
 APP_TITLE = "Stylus SRA / VTA mismatch distortion Emulator&Corrector"
 LICENSE_TEXT = ("Licensed under the [PolyForm Noncommercial License 1.0.0]"
                 "(https://polyformproject.org/licenses/noncommercial/1.0.0) \u2013 noncommercial use only.  "
@@ -98,7 +98,7 @@ playback **SRA** (stylus rake angle) and **VTA** that differ from the cutting an
 - The file is the ideal playback signal. Its level is converted to groove velocity (RIAA recording curve if the file is RIAA-equalised, otherwise flat; *0 dBFS at 1 kHz = x cm/s peak per wall* sets the scale) and integrated to wall displacement. Left channel drives the left wall, right the right wall; a mono file gives a mono lateral groove.
 - The stylus path is computed on both walls together at roughly 10 to 30 times the sample rate. The contact calculation reduces exactly to a 1-D envelope: SRA error gives the ridge a flat bottom of width w = L cos45° tan(error), VTA error shifts the position by tan(error) x vertical stylus motion. It reproduces the harmonic results of the other tabs (checked against the 2-D solver to within 0.05 dB for HD2).
 - **Lateral track (HTA / zenith evaluation)**: upload the lateral band (identical or nearly identical channels). *Channel timing and phase analysis* gives the L/R delay at f1 and f2 (positive = right leads), the yaw it would imply, and where the f2 \u00b1 f1 sidebands sit: wall skew and tracing (SRA error, zenith, ridge) land in the difference signal, the HTA phase modulation in the mono sum. A yaw gives the same delay at every frequency, so a delay that differs between the tones is not yaw. For a simulation, use the test signal with the sidebar Signal set to Mono lateral and *Add*, then compare. In the correction, untick *Include the channel timing offset* if the L/R offset may be in the record and should not be re-timed. VTA has almost no effect on a lateral file.
-- **Angle from the raw IMD (REV32)**: in the WAV tab, the *Angle from the raw IMD* box gives the VTA error of a vertical two-tone band, or the size of the HTA of a lateral band, directly from the measured f2 \u00b1 f1 sidebands, with no fit and no waiting: sideband sum / f2 = (f2/f1) \u00d7 (tan difference) \u00d7 \u221a2 \u00d7 f1 peak wall velocity / groove speed. It needs the radius, the cut VTA and the level (0 dBFS = X cm/s, or the known band velocity from the test record's table), so set them to the real values first. It assumes that all the IMD comes from that one angle, so it is an upper bound. A lateral file has no sign of its own: the box shows the size, the sign is your choice (default: that of the tonearm tracking error), and the cartridge yaw offset each sign would mean. On the CBS STR-112 record it gave a steady VTA error of about +4\u00b0 at every radius and levels, and HTA sizes that follow the arm tracking error, where the free fit trades SRA against VTA.\n- **Side B tab (REV33)**: upload the whole of side B (stereo WAV, not RIAA-equalised). The 16 bands are found by their tones and the formula angles are shown at once, with the test record's table velocity and radius of each band, so no level calibration is needed. VTA = cut VTA + the mean deviation of the vertical bands. Lateral bands give only the size of the HTA; the sign follows from HTA = cartridge yaw offset + arm tracking error, with the yaw offset fitted to the bands, so the outer HTA is always larger than the inner one whatever the signs (4/2, 2/0, 1/-1, -1/-3). Set the arm in the sidebar. The slow engine fit is only in the desktop scripts.
+- **Angle from the raw IMD (REV32)**: in the WAV tab, the *Angle from the raw IMD* box gives the VTA error of a vertical two-tone band, or the size of the HTA of a lateral band, directly from the measured f2 \u00b1 f1 sidebands, with no fit and no waiting: sideband sum / f2 = (f2/f1) \u00d7 (tan difference) \u00d7 \u221a2 \u00d7 f1 peak wall velocity / groove speed. It needs the radius, the cut VTA and the level (0 dBFS = X cm/s, or the known band velocity from the test record's table), so set them to the real values first. It assumes that all the IMD comes from that one angle, so it is an upper bound. A lateral file has no sign of its own: the box shows the size, the sign is your choice (default: that of the tonearm tracking error), and the cartridge yaw offset each sign would mean. On the CBS STR-112 record it gave a steady VTA error of about +4\u00b0 at every radius and levels, and HTA sizes that follow the arm tracking error, where the free fit trades SRA against VTA.\n- **REV34**: the Side B tab and the Side B scripts identify each band by its tone pair (200 or 400 Hz) and its type (lateral or vertical) instead of counting 16 bands, so a recording from which the +18 dB bands (or any other band) were cut out works. A missing band is recognised from the level step; the bands used are listed above the table.\n- **Side B tab (REV33)**: upload the whole of side B (stereo WAV, not RIAA-equalised). The bands are found and identified by their tones and type (missing bands, such as a +18 dB band that mistracked, are fine) and the formula angles are shown at once, with the test record's table velocity and radius of each band, so no level calibration is needed. VTA = cut VTA + the mean deviation of the vertical bands. Lateral bands give only the size of the HTA; the sign follows from HTA = cartridge yaw offset + arm tracking error, with the yaw offset fitted to the bands, so the outer HTA is always larger than the inner one whatever the signs (4/2, 2/0, 1/-1, -1/-3). Set the arm in the sidebar. The slow engine fit is only in the desktop scripts.
 - **Fit the angles to a file**: in the WAV tab, the *Fit SRA, VTA, HTA and zenith* box searches the SRA error, VTA error, HTA and optionally zenith that leave the lowest f2 \u00b1 f1 sideband sum after the correction, over whole revolutions of the record (1.8 s at 33\u2153 rpm). The radius, level, RIAA setting, contact length, ridge radius, cut angles and sidebar zenith are not changed by the fit, so set them to the real values first. The fit stays within a search range around the sidebar values and warns when it ends at the edge. The result is an effective angle: it also absorbs effects the model leaves out, SRA and yaw trade against each other, and a wrong radius or level gives a different but equally good fit. *Apply* copies the values into the sidebar.
 - **Correct an SRA/VTA error**: choose *Correct* as the operation. Set the sidebar Playback angles to the angles the file was played at and the Cut angles to what you want to correct to. The distortion that the error causes is estimated and subtracted, repeated for 1 to 8 passes (each pass leaves about a fifth of the previous SRA error and about 0.4 of the previous VTA error; the estimate depends on the corrected signal). SRA and VTA errors are corrected together in the same passes. VTA error exists only for vertical or stereo content; the result page shows how much the last pass still changed. Running the generator with the opposite error does not correct anything: the distortion depends on the size of the error, not its sign, so it would add a second dose. The model has a rigid stylus and overestimates real distortion, so use the strength setting (50 to 100 %) and listen.
 - **Real vertical test files (for example the CBS STR-112 400 Hz + 4 kHz band):** untick the RIAA box if the file is a raw cartridge capture (flat), and set *0 dBFS = x cm/s* so that the 400 Hz tone has the groove velocity of the record. Angle errors are always playback minus cut, taken from the sidebar (for example 20.3° played on a 16.5° cut = VTA error +3.8°).
@@ -646,22 +646,91 @@ def sideb_find_bands(raw, info, thr=0.03, min_len=8.0, step=0.25):
     return runs
 
 
+def sideb_classify(raw, info, runs):
+    """Tone pair (200 or 400 Hz) and modulation (lateral = sum signal, vertical = difference signal) of each run, from a
+    4 s excerpt in the middle of it, with the f1 amplitude."""
+    fs = info["fs"]
+    out = []
+    for t0, t1 in runs:
+        n = int(min(4.0, max(t1 - t0 - 1.0, 1.0)) * fs)
+        a0 = int(0.5 * (t0 + t1) * fs) - n // 2
+        seg = _stereo(wav_segment(raw, info, a0, n))
+        best = None
+        for name, sig in (("lateral", 0.5 * (seg[:, 0] + seg[:, 1])), ("vertical", 0.5 * (seg[:, 0] - seg[:, 1]))):
+            for f1 in (400, 200):
+                a = locate_peak(sig, fs, float(f1))[1]
+                if best is None or a > best[0]:
+                    best = (a, f1, name)
+        out.append(dict(t0=t0, t1=t1, amp=best[0], f1=best[1], mod=best[2]))
+    return out
+
+
+def sideb_assign(info_runs, notes):
+    """Table row of each run. The record has four groups in this order: lateral 400 Hz (+6 to +18 dB), vertical 400 Hz
+    (+6 to +12), lateral 200 Hz (+6 to +18), vertical 200 Hz (+6 to +12). Runs are grouped by tone pair and modulation, the
+    levels rise with time inside a group, and a missing band (the +18 dB bands are often missing because the cartridge
+    mistracked) shows up as a level step larger than 3 dB. Returns [(table row, t0, t1)]."""
+    by_key = {(t[1], t[2], t[3]): t for t in SIDEB_TRACKS}
+    groups, cur = [], None
+    for r in info_runs:
+        key = (r["f1"], r["mod"])
+        if cur is None or cur[0] != key:
+            cur = (key, [])
+            groups.append(cur)
+        cur[1].append(r)
+    out, seen = [], set()
+    for key, runs in groups:
+        top = 18 if key[1] == "lateral" else 12
+        n_max = (top - 6) // 3 + 1
+        if key in seen:
+            notes.append(f"A second {key[0]} Hz {key[1]} group was found and left out.")
+            continue
+        seen.add(key)
+        if len(runs) > n_max:
+            raise ValueError(f"Found {len(runs)} {key[0]} Hz {key[1]} bands but the record has at most {n_max}. Check the recording.")
+        a0, prev = runs[0]["amp"], -1
+        for i, r in enumerate(runs):
+            step_db = 20.0 * np.log10(max(r["amp"], 1e-9) / max(a0, 1e-9))
+            k = int(round(step_db / 3.0)) if i else 0
+            if k <= prev or 6 + 3 * k > top:
+                k = prev + 1
+            if i and abs(step_db - 3.0 * k) > 1.5:
+                notes.append(f"{key[0]} Hz {key[1]} band at {r['t0']:.0f} s: level step is not a multiple of 3 dB, labelled +{6 + 3 * k} dB.")
+            if k != i:
+                notes.append(f"{key[0]} Hz {key[1]}: a band is missing below +{6 + 3 * k} dB.")
+            prev = k
+            trk = by_key.get((key[0], key[1], 6 + 3 * k))
+            if trk is None:
+                raise ValueError(f"No table row for {key[0]} Hz {key[1]} +{6 + 3 * k} dB.")
+            out.append((trk, r["t0"], r["t1"]))
+    return out
+
+
 def sideb_measure(raw, info, progress=None):
-    """The 16 IMD bands of side B: IMD of each channel (f2 = 4 kHz) and the measured tone frequencies.
-    Raises ValueError if the file does not hold 16 bands."""
+    """The IMD bands found in side B: IMD of each channel (f2 = 4 kHz) and the measured tone frequencies. Bands are
+    identified by tone pair and modulation, so a recording with some bands missing works. Returns (rows, notes).
+    Raises ValueError if no band is found."""
     fs = info["fs"]
     runs = sideb_find_bands(raw, info)
-    if len(runs) != len(SIDEB_TRACKS):
-        raise ValueError(f"Expected {len(SIDEB_TRACKS)} bands but found {len(runs)}. The file should be the whole of side B "
-                         "(the 4 kHz reference tone may be cut off), not RIAA-equalised, and not a single band.")
+    if not runs:
+        raise ValueError("No two-tone bands found. The file should be side B of the CBS STR-112, not RIAA-equalised.")
+    notes = [f"{len(runs)} bands found."]
+    bands = sideb_assign(sideb_classify(raw, info, runs), notes)
     rows = []
-    for k, ((t0, t1), trk) in enumerate(zip(runs, SIDEB_TRACKS)):
+    need = SIDEB_REV + 0.4
+    for k, (trk, t0, t1) in enumerate(bands):
         no, f1n, mod, db_, pv, rad = trk
         imd, f1s, f2s = [], [], []
         base = int(t0 * fs)
-        for t in (6.0, 18.0):                                     # two excerpts inside the band
+        dur = t1 - t0
+        if dur >= 27.0:
+            starts = (6.0, 18.0)                                  # two excerpts inside the band
+        else:                                                      # a shortened band
+            s1 = max(0.5, 0.2 * dur)
+            starts = (s1, min(max(s1 + need, 0.6 * dur), dur - 0.3 - need))
+        for t in starts:
             a0 = base + int(t * fs)
-            ex = _stereo(wav_segment(raw, info, a0, int((t + SIDEB_REV + 0.4) * fs) - int(t * fs)))
+            ex = _stereo(wav_segment(raw, info, a0, int((t + need) * fs) - int(t * fs)))
             m0 = int(0.2 * fs)
             w_ = slice(m0, m0 + int(SIDEB_REV * fs))
             imd.append([100.0 * (lo + up) / a2 for a2, lo, up in
@@ -674,8 +743,8 @@ def sideb_measure(raw, info, progress=None):
                          imd_L=round(float(imd[:, 0].mean()), 2), imd_R=round(float(imd[:, 1].mean()), 2),
                          f1=round(float(np.median(f1s)), 2), f2=round(float(np.median(f2s)), 2), t0=t0, t1=t1))
         if progress:
-            progress((k + 1) / len(SIDEB_TRACKS))
-    return rows
+            progress((k + 1) / len(bands))
+    return rows, notes
 
 
 def sideb_formula(r, cut_vta):
@@ -1929,8 +1998,8 @@ with tabw:
 with tabsb:
     st.subheader("CBS STR-112 side B: VTA and HTA from the raw IMD (formula only)")
     st.caption(
-        "Upload a recording of the whole of side B (stereo WAV, not RIAA-equalised). The 16 two-tone bands are found by "
-        "their tones, the IMD of each is measured and turned into an angle with the formula of the *Angle from the raw "
+        "Upload a recording of the whole of side B (stereo WAV, not RIAA-equalised). The two-tone bands are found and identified by "
+        "their tones and type (a band missing from the recording, such as a +18 dB band that mistracked, is fine), the IMD of each is measured and turned into an angle with the formula of the *Angle from the raw "
         "IMD* box, using the test record's table velocity and groove radius of each band, so no level calibration is "
         "needed. It takes a few seconds. This is the quick result; the slow engine fit is in the desktop scripts. "
         "Each value is an upper bound (it assumes that all the IMD comes from that one angle). "
@@ -1957,7 +2026,8 @@ with tabsb:
             if st.button("Analyse side B", key="sb_go", type="primary"):
                 bar_ = st.progress(0.0, text="Finding the bands and measuring the IMD ...")
                 try:
-                    st.session_state["sb_rows"] = sideb_measure(raw_sb, info_sb, lambda f_: bar_.progress(float(f_)))
+                    (st.session_state["sb_rows"], st.session_state["sb_notes"]) = sideb_measure(
+                        raw_sb, info_sb, lambda f_: bar_.progress(float(f_)))
                     st.session_state["sb_key"] = key_sb
                 except ValueError as err_:
                     st.session_state.pop("sb_rows", None)
@@ -1965,6 +2035,8 @@ with tabsb:
                 bar_.empty()
             rows_sb = st.session_state.get("sb_rows")
             if rows_sb:
+                st.caption("Bands used: " + ", ".join(f"row {r_['no']} ({r_['tones'].split('+')[0]} Hz {r_['mod']} +{r_['db']} dB)" for r_ in rows_sb)
+                           + ". " + " ".join(st.session_state.get("sb_notes", [])))
                 c1_, c2_, c3_, c4_ = st.columns(4)
                 sb_cut = float(c1_.number_input("Cut VTA of the record [\u00b0]", 5.0, 30.0, 16.5, 0.1, key="sb_cut_vta"))
                 sb_hta0 = float(c2_.number_input("Reference HTA [\u00b0]", -5.0, 5.0, 0.0, 0.1, key="sb_hta0"))

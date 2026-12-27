@@ -145,6 +145,84 @@ def find_bands(x, fs, thr=0.03, min_len=8.0, step=0.25):
     return runs
 
 
+def classify_runs(x, fs, runs):
+    """Tone pair (f1 = 200 or 400 Hz) and modulation (lateral = sum signal, vertical = difference signal) of each run,
+    measured in a 4 s excerpt from the middle of the run, plus the f1 amplitude (full scale = 1)."""
+    from scipy.signal.windows import flattop as _ft
+    info = []
+    for t0, t1 in runs:
+        dur = t1 - t0
+        n = int(min(4.0, max(dur - 1.0, 1.0)) * fs)
+        a0 = int((0.5 * (t0 + t1)) * fs) - n // 2
+        seg = x[a0:a0 + n]
+        w = _ft(len(seg))
+        fr = np.fft.rfftfreq(len(seg), 1.0 / fs)
+        best = None
+        for sig_name, sig in (("lateral", 0.5 * (seg[:, 0] + seg[:, 1])), ("vertical", 0.5 * (seg[:, 0] - seg[:, 1]))):
+            S = np.abs(np.fft.rfft(sig * w)) * 2.0 / w.sum()
+            for f1, lo, hi in ((400, 380.0, 420.0), (200, 180.0, 220.0)):
+                a = float(S[(fr > lo) & (fr < hi)].max())
+                if best is None or a > best[0]:
+                    best = (a, f1, sig_name)
+        info.append(dict(t0=t0, t1=t1, amp=best[0], f1=best[1], mod=best[2]))
+    return info
+
+
+def assign_tracks(info, log=print):
+    """Table row of each run. The record holds four groups in this order: lateral 400 Hz (+6..+18 dB), vertical 400 Hz
+    (+6..+12), lateral 200 Hz (+6..+18), vertical 200 Hz (+6..+12). Runs are grouped by tone pair and modulation and
+    the levels rise with time inside a group. A missing band (the +18 dB bands are often missing because the
+    cartridge mistracked there) is recognised by the step in the f1 amplitude, 3 dB per band. Returns a list of
+    (TRACKS entry, t0, t1) and writes notes with log()."""
+    by_key = {(t[1], t[2], t[3]): t for t in TRACKS}
+    groups, cur = [], None
+    for r in info:
+        key = (r["f1"], r["mod"])
+        if cur is None or cur[0] != key:
+            cur = (key, [])
+            groups.append(cur)
+        cur[1].append(r)
+    out, seen = [], set()
+    for key, runs in groups:
+        top = 18 if key[1] == "lateral" else 12
+        n_max = (top - 6) // 3 + 1
+        if key in seen:
+            log("note: a second %d Hz %s group was found; its bands are left out" % key)
+            continue
+        seen.add(key)
+        if len(runs) > n_max:
+            raise RuntimeError("found %d %d Hz %s bands but the record has at most %d. Check the recording."
+                               % (len(runs), key[0], key[1], n_max))
+        a0 = runs[0]["amp"]
+        prev = -1
+        for i, r in enumerate(runs):
+            k = int(round(20.0 * np.log10(max(r["amp"], 1e-9) / max(a0, 1e-9)) / 3.0)) if i else 0
+            if k <= prev or 6 + 3 * k > top:
+                k = prev + 1                                           # keep the time order whatever the amplitudes say
+            if i and abs(20.0 * np.log10(max(r["amp"], 1e-9) / max(a0, 1e-9)) - 3.0 * k) > 1.5:
+                log("note: %d Hz %s band at %.0f s: level step is not a multiple of 3 dB, labelled +%d dB" % (key[0], key[1], r["t0"], 6 + 3 * k))
+            if k != i:
+                log("note: %d Hz %s: a band is missing below +%d dB (level step of %d dB)" % (key[0], key[1], 6 + 3 * k, 3 * (k - prev)))
+            prev = k
+            trk = by_key.get((key[0], key[1], 6 + 3 * k))
+            if trk is None:
+                raise RuntimeError("no table row for %d Hz %s +%d dB" % (key[0], key[1], 6 + 3 * k))
+            out.append((trk, r["t0"], r["t1"]))
+    return out
+
+
+def locate_bands(x, fs, log=print):
+    """Find, classify and label the bands of a recording of side B, whatever bands are missing.
+    Returns [(TRACKS entry, t0, t1), ...] in time order."""
+    runs = find_bands(x, fs)
+    log("found %d bands" % len(runs))
+    if not runs:
+        raise RuntimeError("no two-tone bands found. Check that the file is side B of the CBS STR-112, not RIAA-equalised.")
+    bands = assign_tracks(classify_runs(x, fs, runs), log)
+    log("bands identified: " + ", ".join("row %d" % b[0][0] for b in bands))
+    return bands
+
+
 # ----------------------------------------------------------------------------- per-band analysis
 class Band:
     def __init__(self, ns, x, fs, trk, t0, t1):
@@ -155,14 +233,24 @@ class Band:
         self.vrec = 2 * np.pi * self.rad * 1e6 * RPM / 60.0           # um/s
         m, d = 0.5 * (self.x[:, 0] + self.x[:, 1]), 0.5 * (self.x[:, 0] - self.x[:, 1])
         ref = m if self.mod == "lateral" else d
+        dur = len(self.x) / fs
+        need = REV_S + 0.4
+        if dur >= 27.0:                                              # a full band: windows and excerpts at fixed times
+            wins = [3.0 + 6.0 * k for k in range(4)]
+            self.starts = [6.0, 18.0]                                # excerpt starts inside the band [s]
+        else:                                                        # a shortened band (edited recording)
+            nwin = max(1, int((dur - 2.0) // 4.0))
+            wins = [1.0 + (dur - 3.0) * k / max(nwin - 1, 1) for k in range(nwin)] if nwin > 1 else [max(dur / 2 - 0.5, 0.0)]
+            s1 = max(0.5, 0.2 * dur)
+            s2 = min(max(s1 + need, 0.6 * dur), dur - 0.3 - need)
+            self.starts = [s1, s2]
         amps = []
-        for k in range(4):                                           # 1 s windows through the band
-            s = ref[int((3 + 6 * k) * fs):int((4 + 6 * k) * fs)]
+        for w0 in wins:                                              # 1 s windows through the band
+            s = ref[int(w0 * fs):int((w0 + 1.0) * fs)]
             _, a = ns["locate_peak"](s, fs, float(self.f1))
             amps.append(a)
         self.amp = float(np.median(amps))
         self.cal = self.pv * 100.0 / self.amp                         # cm/s at 0 dBFS
-        self.starts = [6.0, 18.0]                                     # excerpt starts inside the band [s]
         self.xs = [self.x[int(t * fs):int((t + REV_S + 0.4) * fs)].copy() for t in self.starts]
         m0 = int(0.2 * fs)
         self.win = slice(m0, m0 + int(REV_S * fs))
@@ -318,12 +406,7 @@ def analyse(wav, app, out, jobs=2, include_18=False, fit=True, tracks=None, arm=
     log("reading %s" % os.path.basename(wav))
     fs, x = read_wav(wav)
     log("sample rate %d Hz, %.1f min" % (fs, len(x) / fs / 60.0))
-    runs = find_bands(x, fs)
-    log("found %d bands" % len(runs))
-    if len(runs) != len(TRACKS):
-        raise RuntimeError("expected %d bands but found %d. Check that the file is the whole of side B "
-                           "(the 4 kHz reference tone may be cut off, that is fine), not RIAA-equalised, "
-                           "and not a single band." % (len(TRACKS), len(runs)))
+    bands = locate_bands(x, fs, log)
     want = {int(v) for v in tracks} if tracks else {t[0] for t in TRACKS}
     if not include_18:
         want -= {t[0] for t in TRACKS if t[3] >= 18}
@@ -335,8 +418,8 @@ def analyse(wav, app, out, jobs=2, include_18=False, fit=True, tracks=None, arm=
     def complete(r):
         return bool(r) and r.get("formula") not in (None, "") and r.get("f1_meas") not in (None, "") and \
             (not fit or r.get("sra_err") not in (None, ""))
-    todo = [(k, t0, t1) for k, (t0, t1) in enumerate(runs)
-            if TRACKS[k][0] in want and not complete(rows.get(TRACKS[k][0]))]
+    todo = [(trk, t0, t1) for trk, t0, t1 in bands
+            if trk[0] in want and not complete(rows.get(trk[0]))]
     total = len(todo)
     log("%d band(s) to analyse%s" % (total, "" if fit else " (formula only)"))
 
@@ -356,7 +439,7 @@ def analyse(wav, app, out, jobs=2, include_18=False, fit=True, tracks=None, arm=
     n = 0
     if fit and jobs > 1 and total > 1:
         from multiprocessing import Pool
-        work = [(app, wav, TRACKS[k], t0, t1, True, dict(ARM)) for k, t0, t1 in todo]
+        work = [(app, wav, trk, t0, t1, True, dict(ARM)) for trk, t0, t1 in todo]
         with Pool(jobs) as pool:
             for row in pool.imap_unordered(process, work):
                 n += 1
@@ -366,10 +449,10 @@ def analyse(wav, app, out, jobs=2, include_18=False, fit=True, tracks=None, arm=
                     break
     else:
         ns = load_engine(app)
-        for k, t0, t1 in todo:
+        for trk, t0, t1 in todo:
             if stop and stop():
                 break
-            row = analyse_band(ns, x, fs, TRACKS[k], t0, t1, fit)
+            row = analyse_band(ns, x, fs, trk, t0, t1, fit)
             n += 1
             done_row(row, n)
     if not todo:
@@ -449,12 +532,16 @@ def main():
         if a.wav:                                   # measure the tone frequencies in the recording (no fits)
             ns = load_engine(a.app)
             fs, x = read_wav(a.wav)
-            runs = find_bands(x, fs)
-            if len(runs) != len(TRACKS):
-                sys.exit("expected %d bands, found %d" % (len(TRACKS), len(runs)))
+            try:
+                bands = {b[0][0]: b for b in locate_bands(x, fs)}
+            except RuntimeError as err:
+                sys.exit(str(err))
             for r in rows:
-                k = [t[0] for t in TRACKS].index(int(r["no"]))
-                r["f1_meas"], r["f2_meas"] = ["%.2f" % v for v in Band(ns, x, fs, TRACKS[k], *runs[k]).tone_freqs()]
+                b = bands.get(int(r["no"]))
+                if b is None:
+                    print("row %s is not in this recording: nominal tone frequencies kept" % r["no"])
+                    continue
+                r["f1_meas"], r["f2_meas"] = ["%.2f" % v for v in Band(ns, x, fs, *b).tone_freqs()]
         else:
             print("no recording given: the nominal tone frequencies are used unless the file already has f1_meas and f2_meas")
         for r in rows:
@@ -466,20 +553,20 @@ def main():
         print("formula columns written to", a.out)
         return
     fs, x = read_wav(a.wav)
-    runs = find_bands(x, fs)
-    print("found %d bands:" % len(runs))
-    for k, (t0, t1) in enumerate(runs, 1):
-        print("  %2d  %7.2f - %7.2f s" % (k, t0, t1))
-    if len(runs) != len(TRACKS):
-        sys.exit("expected %d bands, found %d: check the recording or the thresholds" % (len(TRACKS), len(runs)))
+    try:
+        bands = locate_bands(x, fs)
+    except RuntimeError as err:
+        sys.exit(str(err))
+    for trk, t0, t1 in bands:
+        print("  row %2d  %d+4000 %-8s +%2d dB  %7.2f - %7.2f s" % (trk[0], trk[1], trk[2], trk[3], t0, t1))
     if a.segments_only:
         return
     if a.channels:
         joint = {int(r["no"]): {k: float(r[k]) for k in ("sra_err", "vta_err", "hta")}
                  for r in csv.DictReader(open(a.out, newline=""))}
         sel = {int(v) for v in a.tracks.split(",") if v} or set(joint)
-        todo = [(a.app, a.wav, TRACKS[k], t0, t1, joint[TRACKS[k][0]]) for k, (t0, t1) in enumerate(runs)
-                if TRACKS[k][0] in joint and TRACKS[k][0] in sel]
+        todo = [(a.app, a.wav, trk, t0, t1, joint[trk[0]]) for trk, t0, t1 in bands
+                if trk[0] in joint and trk[0] in sel]
         outc = os.path.splitext(a.out)[0] + "_channels.csv"
         cf = ["no", "key", "L", "R", "L_imd", "R_imd", "L_edge", "R_edge", "avg_imd", "grid_at_min_avg"]
         with open(outc, "w", newline="") as fh, Pool(a.jobs) as pool:
