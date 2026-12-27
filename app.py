@@ -69,7 +69,7 @@ playback **SRA** (stylus rake angle) and **VTA** that differ from the cutting an
 
 **How to use**
 1. *Record and stylus*: groove radius, speed, contact line length L, ridge radius r, groove depth.
-2. *Cutting angles*: the reference angles the groove was cut for (default SRA 92°, VTA 20°).
+2. *Cutting angles*: the reference angles the groove was cut for (default SRA 92°, VTA 16.5°).
 3. *Playback angles*: type the exact SRA and VTA (0.05° steps); the errors are playback minus cut. The cut angles are always set separately. Playback SRA and VTA are independent unless you tick *Link playback SRA to VTA*: then SRA = VTA + X, where X (the cartridge's own SRA minus VTA) is yours to set, and you type only the VTA.
 4. *Signal*: mono lateral (L = R), right channel only (stereo-like) or vertical (L = -R, out of phase). Convention: the model describes each wall by its displacement along its own normal. For lateral motion the two walls move the same way sideways, which is opposite signs along their normals (no vertical stylus motion); for vertical motion the walls move opposite ways sideways at a fixed height, which is equal signs along their normals (stylus moves up and down).
 5. Tabs: **Single tone** (harmonics), **Two-tone IMD** (presets, output FFT, sidebands), **Sweeps** (vs frequency, SRA x VTA map), **WAV distortion generator**, **Geometry and notes**.
@@ -965,7 +965,12 @@ with st.sidebar:
 
     st.header("Cutting angles (reference)")
     cut_sra = st.number_input("Cut SRA [\u00b0]", 80.0, 100.0, 92.0, 0.1)
-    cut_vta = st.number_input("Cut VTA [\u00b0]", 10.0, 30.0, 20.0, 0.1)
+    cut_vta = st.number_input("Cut VTA [\u00b0]", 10.0, 30.0, 16.5, 0.1)
+    cut_hta = float(st.number_input("Cut HTA [\u00b0]", -15.0, 15.0, 0.0, 0.05, format="%.2f", key="cut_hta",
+                                    help="The horizontal tracking angle the record was cut with (its own lateral skew). "
+                                         "The HTA error that distorts is the playback HTA minus this. Like the cut VTA and "
+                                         "SRA it is the reference: 0 = the record was cut square. The Side B tab uses it as "
+                                         "its reference HTA."))
 
     st.header("Playback angles")
     rigid = st.checkbox("Link playback SRA to VTA: SRA = VTA + X", value=False,
@@ -977,7 +982,7 @@ with st.sidebar:
     x_off = st.number_input("X = SRA minus VTA of the cartridge [\u00b0]", 40.0, 110.0, step=0.05, format="%.2f", key="rig_x",
                             disabled=not rigid)
     if "vta_val" not in st.session_state:
-        st.session_state["vta_val"] = float(cut_vta)
+        st.session_state["vta_val"] = 20.5
     if rigid:
         st.session_state["sra_val"] = float(min(max(st.session_state["vta_val"] + x_off, cut_sra - 30.0), cut_sra + 30.0))
     if "sra_val" not in st.session_state:
@@ -1009,9 +1014,9 @@ with st.sidebar:
                                      "adds skew to both walls and a timing offset between the channels. 0 = matched. "
                                      "With the arm tracking error switched on in the box above, this is the extra yaw "
                                      "of the cartridge in the headshell."))
-    hta = hta_in + arm_term
-    if arm_on:
-        st.caption(f"HTA used: {hta_in:+.2f} + arm {arm_term:+.2f} = **{hta:+.2f}\u00b0**")
+    hta = hta_in + arm_term - cut_hta
+    if arm_on or cut_hta != 0.0:
+        st.caption(f"HTA error used: {hta_in:+.2f} + arm {arm_term:+.2f} - cut {cut_hta:+.2f} = **{hta:+.2f}\u00b0**")
     zen = float(st.number_input("Zenith error [\u00b0] (tip against cantilever)", -15.0, 15.0, 0.0, step=0.05, format="%.2f",
                                 key="zen_val",
                                 help="The tip is turned in the horizontal plane relative to the cantilever. The motion axis "
@@ -1614,7 +1619,7 @@ with tabw:
                     else:
                         st.button("Apply this HTA to the sidebar", key="fm_apply_h",
                                   on_click=lambda v_: st.session_state.__setitem__("hta_val", float(v_)),
-                                  args=(fe["dev"] * sg_arm - arm_term,))
+                                  args=(fe["dev"] * sg_arm - arm_term + cut_hta,))
 
     # ------------------------------------------------------------------ fit SRA / VTA / HTA / zenith to the file
     with st.expander("Fit SRA, VTA, HTA and zenith to this file (minimise the IMD sidebands)"):
@@ -1785,7 +1790,7 @@ with tabw:
                     if fl_[1]:
                         st.session_state["vta_val"] = float(cv_ + bv_[1])
                     if fl_[2]:
-                        st.session_state["hta_val"] = float(bv_[2] - arm_term)
+                        st.session_state["hta_val"] = float(bv_[2] - arm_term + cut_hta)
                     if fl_[3]:
                         st.session_state["zen_val"] = float(bv_[3])
 
@@ -2039,8 +2044,9 @@ with tabsb:
                            + ". " + " ".join(st.session_state.get("sb_notes", [])))
                 c1_, c2_, c3_, c4_ = st.columns(4)
                 sb_cut = float(c1_.number_input("Cut VTA of the record [\u00b0]", 5.0, 30.0, 16.5, 0.1, key="sb_cut_vta"))
-                sb_hta0 = float(c2_.number_input("Reference HTA [\u00b0]", -5.0, 5.0, 0.0, 0.1, key="sb_hta0"))
-                sb_maxl = int(c3_.selectbox("Highest lateral level [dB]", [6, 9, 12, 15, 18], index=2, key="sb_maxl"))
+                sb_hta0 = float(c2_.number_input("Reference HTA [\u00b0] (Cut HTA in the sidebar)", -15.0, 15.0, cut_hta, 0.05,
+                                                 format="%.2f", disabled=True))
+                sb_maxl = int(c3_.selectbox("Highest lateral level [dB]", [6, 9, 12, 15, 18], index=3, key="sb_maxl"))
                 sb_maxv = int(c4_.selectbox("Highest vertical level [dB]", [6, 9, 12], index=2, key="sb_maxv"))
                 yaw_mode = st.radio("Sign of the HTA (lateral bands give only its size)",
                                     ["Fit the cartridge yaw offset to the bands (default)",
