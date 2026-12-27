@@ -273,7 +273,7 @@ def main(argv=None):
         a_.set_ylabel(ylab)
         a_.set_title(title)
         a_.grid(alpha=0.25)
-        a_.legend(fontsize=7, loc="lower right" if (key == "hta" or a.diagnostics) else "upper right")
+        a_.legend(fontsize=7, loc="upper left" if key == "hta" else ("lower right" if a.diagnostics else "upper right"))
     if a.diagnostics:
         a3 = ax[2]
         for tone, col in (("400+4000", "tab:blue"), ("200+4000", "tab:red")):
