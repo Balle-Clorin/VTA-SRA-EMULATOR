@@ -34,7 +34,7 @@ from scipy.signal.windows import flattop
 TRACKS = [
     (2, 400, "lateral", 6, 0.0563, 0.138), (3, 400, "lateral", 9, 0.0796, 0.135),
     (4, 400, "lateral", 12, 0.1126, 0.132), (5, 400, "lateral", 15, 0.1592, 0.128),
-    (6, 400, "lateral", 18, 0.2242, 0.124),                      # +18 dB: velocity computed, radius extrapolated
+    (6, 400, "lateral", 18, 0.225, 0.123),                      # +18 dB: from Table 2 of the paper
     (7, 400, "vertical", 6, 0.0563, 0.114), (8, 400, "vertical", 9, 0.0796, 0.110),
     (9, 400, "vertical", 12, 0.1126, 0.105),
     (10, 200, "lateral", 6, 0.02815, 0.100), (11, 200, "lateral", 9, 0.03980, 0.097),
@@ -250,7 +250,7 @@ class Band:
             _, a = ns["locate_peak"](s, fs, float(self.f1))
             amps.append(a)
         self.amp = float(np.median(amps))
-        self.cal = self.pv * 100.0 / self.amp                         # cm/s at 0 dBFS
+        self.cal = self.pv / np.sqrt(2.0) * 100.0 / self.amp          # cm/s per wall at 0 dBFS (table value is the source velocity)
         self.xs = [self.x[int(t * fs):int((t + REV_S + 0.4) * fs)].copy() for t in self.starts]
         m0 = int(0.2 * fs)
         self.win = slice(m0, m0 + int(REV_S * fs))
@@ -330,8 +330,9 @@ class Band:
 def formula_angles(r):
     """Analytic estimate of the main angle from the raw IMD (phase modulation of f2 by f1):
     sideband sum / f2 = (f2/f1) * dtan * U1 / v,  dtan = tan(playback tilt) - tan(cut tilt) for vertical bands,
-    tan(HTA) for lateral bands. U1 is the velocity of the f1 tone along the modulated axis (sqrt(2) times the wall
-    velocity), v the groove speed. It assumes that all the IMD comes from that one angle, so it is an upper
+    tan(HTA) for lateral bands. U1 is the velocity of the f1 tone along the modulated axis: the source velocity of
+    Table 2 of White and Gust (1979), times cos(cut VTA) for the vertical bands (their Table 1: F = (f2/c) dtan cos(cut)
+    Vsv for vertical, F = (f2/c) HTA Vsh for lateral). v is the groove speed. It assumes that all the IMD comes from that one angle, so it is an upper
     bound. Lateral bands give the size of HTA only; the sign comes from the fit or from the arm geometry."""
     f1 = float(str(r["tones"])[:3])
     f2 = F2_NOMINAL
@@ -340,7 +341,8 @@ def formula_angles(r):
     R = float(r["radius_mm"]) * 1e-3
     pv = float(r["peak_vel_cms"]) * 1e-2
     v = 2 * np.pi * R * RPM / 60.0
-    k = (f2 / f1) * (2 * np.cos(np.radians(45)) * pv) / v          # IMD fraction per unit of tan difference
+    fac = np.cos(np.radians(CUT_VTA)) if r["modulation"] == "vertical" else 1.0
+    k = (f2 / f1) * (fac * pv) / v                                  # IMD fraction per unit of tan difference
     out = {}
     for tag, key in (("", None), ("_L", "imd_in_L"), ("_R", "imd_in_R")):
         imd = (0.5 * (float(r["imd_in_L"]) + float(r["imd_in_R"])) if key is None else float(r[key])) / 100.0

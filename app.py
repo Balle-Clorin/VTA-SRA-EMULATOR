@@ -33,7 +33,7 @@ import streamlit as st
 # The header is drawn before the numerical libraries are imported, so a slow first import on a
 # fresh server (e.g. matplotlib building its font cache) never leaves a blank page.
 SCRIPT_NAME = Path(__file__).name
-REV = 34
+REV = 35
 APP_TITLE = "Stylus SRA / VTA mismatch distortion Emulator&Corrector"
 LICENSE_TEXT = ("Licensed under the [PolyForm Noncommercial License 1.0.0]"
                 "(https://polyformproject.org/licenses/noncommercial/1.0.0) \u2013 noncommercial use only.  "
@@ -98,7 +98,7 @@ playback **SRA** (stylus rake angle) and **VTA** that differ from the cutting an
 - The file is the ideal playback signal. Its level is converted to groove velocity (RIAA recording curve if the file is RIAA-equalised, otherwise flat; *0 dBFS at 1 kHz = x cm/s peak per wall* sets the scale) and integrated to wall displacement. Left channel drives the left wall, right the right wall; a mono file gives a mono lateral groove.
 - The stylus path is computed on both walls together at roughly 10 to 30 times the sample rate. The contact calculation reduces exactly to a 1-D envelope: SRA error gives the ridge a flat bottom of width w = L cos45° tan(error), VTA error shifts the position by tan(error) x vertical stylus motion. It reproduces the harmonic results of the other tabs (checked against the 2-D solver to within 0.05 dB for HD2).
 - **Lateral track (HTA / zenith evaluation)**: upload the lateral band (identical or nearly identical channels). *Channel timing and phase analysis* gives the L/R delay at f1 and f2 (positive = right leads), the yaw it would imply, and where the f2 \u00b1 f1 sidebands sit: wall skew and tracing (SRA error, zenith, ridge) land in the difference signal, the HTA phase modulation in the mono sum. A yaw gives the same delay at every frequency, so a delay that differs between the tones is not yaw. For a simulation, use the test signal with the sidebar Signal set to Mono lateral and *Add*, then compare. In the correction, untick *Include the channel timing offset* if the L/R offset may be in the record and should not be re-timed. VTA has almost no effect on a lateral file.
-- **Angle from the raw IMD (REV32)**: in the WAV tab, the *Angle from the raw IMD* box gives the VTA error of a vertical two-tone band, or the size of the HTA of a lateral band, directly from the measured f2 \u00b1 f1 sidebands, with no fit and no waiting: sideband sum / f2 = (f2/f1) \u00d7 (tan difference) \u00d7 \u221a2 \u00d7 f1 peak wall velocity / groove speed. It needs the radius, the cut VTA and the level (0 dBFS = X cm/s, or the known band velocity from the test record's table), so set them to the real values first. It assumes that all the IMD comes from that one angle, so it is an upper bound. A lateral file has no sign of its own: the box shows the size, the sign is your choice (default: that of the tonearm tracking error), and the cartridge yaw offset each sign would mean. On the CBS STR-112 record it gave a steady VTA error of about +4\u00b0 at every radius and levels, and HTA sizes that follow the arm tracking error, where the free fit trades SRA against VTA.\n- **REV34**: the Side B tab and the Side B scripts identify each band by its tone pair (200 or 400 Hz) and its type (lateral or vertical) instead of counting 16 bands, so a recording from which the +18 dB bands (or any other band) were cut out works. A missing band is recognised from the level step; the bands used are listed above the table.\n- **Side B tab (REV33)**: upload the whole of side B (stereo WAV, not RIAA-equalised). The bands are found and identified by their tones and type (missing bands, such as a +18 dB band that mistracked, are fine) and the formula angles are shown at once, with the test record's table velocity and radius of each band, so no level calibration is needed. VTA = cut VTA + the mean deviation of the vertical bands. Lateral bands give only the size of the HTA; the sign follows from HTA = cartridge yaw offset + arm tracking error, with the yaw offset fitted to the bands, so the outer HTA is always larger than the inner one whatever the signs (4/2, 2/0, 1/-1, -1/-3). Set the arm in the sidebar. The slow engine fit is only in the desktop scripts.
+- **Angle from the raw IMD (REV32)**: in the WAV tab, the *Angle from the raw IMD* box gives the VTA error of a vertical two-tone band, or the size of the HTA of a lateral band, directly from the measured f2 \u00b1 f1 sidebands, with no fit and no waiting: sideband sum / f2 = (f2/f1) \u00d7 (tan difference) \u00d7 \u221a2 \u00d7 f1 peak wall velocity / groove speed. It needs the radius, the cut VTA and the level (0 dBFS = X cm/s, or the known band velocity from the test record's table), so set them to the real values first. It assumes that all the IMD comes from that one angle, so it is an upper bound. A lateral file has no sign of its own: the box shows the size, the sign is your choice (default: that of the tonearm tracking error), and the cartridge yaw offset each sign would mean. On the CBS STR-112 record it gave a steady VTA error at every radius and level, and HTA sizes that follow the arm tracking error, where the free fit trades SRA against VTA.\n- **REV35**: the STR-112 table velocities are the source velocity of the groove motion (White and Gust 1979), not the velocity per wall, so the Side B formula now uses them as they are (times cos of the cut VTA for the vertical bands). The angles from the raw IMD are about 1.4 times larger than before: on the side B recording the VTA is 22.5\u00b0 instead of 20.6\u00b0. In the WAV tab, a known band velocity is still entered per wall: use the table value divided by 1.414.\n- **REV34**: the Side B tab and the Side B scripts identify each band by its tone pair (200 or 400 Hz) and its type (lateral or vertical) instead of counting 16 bands, so a recording from which the +18 dB bands (or any other band) were cut out works. A missing band is recognised from the level step; the bands used are listed above the table.\n- **Side B tab (REV33)**: upload the whole of side B (stereo WAV, not RIAA-equalised). The bands are found and identified by their tones and type (missing bands, such as a +18 dB band that mistracked, are fine) and the formula angles are shown at once, with the test record's table velocity and radius of each band, so no level calibration is needed. VTA = cut VTA + the mean deviation of the vertical bands. Lateral bands give only the size of the HTA; the sign follows from HTA = cartridge yaw offset + arm tracking error, with the yaw offset fitted to the bands, so the outer HTA is always larger than the inner one whatever the signs (4/2, 2/0, 1/-1, -1/-3). Set the arm in the sidebar. The slow engine fit is only in the desktop scripts.
 - **Fit the angles to a file**: in the WAV tab, the *Fit SRA, VTA, HTA and zenith* box searches the SRA error, VTA error, HTA and optionally zenith that leave the lowest f2 \u00b1 f1 sideband sum after the correction, over whole revolutions of the record (1.8 s at 33\u2153 rpm). The radius, level, RIAA setting, contact length, ridge radius, cut angles and sidebar zenith are not changed by the fit, so set them to the real values first. The fit stays within a search range around the sidebar values and warns when it ends at the edge. The result is an effective angle: it also absorbs effects the model leaves out, SRA and yaw trade against each other, and a wrong radius or level gives a different but equally good fit. *Apply* copies the values into the sidebar.
 - **Correct an SRA/VTA error**: choose *Correct* as the operation. Set the sidebar Playback angles to the angles the file was played at and the Cut angles to what you want to correct to. The distortion that the error causes is estimated and subtracted, repeated for 1 to 8 passes (each pass leaves about a fifth of the previous SRA error and about 0.4 of the previous VTA error; the estimate depends on the corrected signal). SRA and VTA errors are corrected together in the same passes. VTA error exists only for vertical or stereo content; the result page shows how much the last pass still changed. Running the generator with the opposite error does not correct anything: the distortion depends on the size of the error, not its sign, so it would add a second dose. The model has a rigid stylus and overestimates real distortion, so use the strength setting (50 to 100 %) and listen.
 - **Real vertical test files (for example the CBS STR-112 400 Hz + 4 kHz band):** untick the RIAA box if the file is a raw cartridge capture (flat), and set *0 dBFS = x cm/s* so that the 400 Hz tone has the groove velocity of the record. Angle errors are always playback minus cut, taken from the sidebar (for example 20.3° played on a 16.5° cut = VTA error +3.8°).
@@ -556,7 +556,8 @@ def channel_analysis(x, fs, f1, f2, L, vrec):
 def imd_angle_estimate(x, fs, f1, f2, rad_mm, rpm, fs_cms, riaa, cut_vta, pv_known=None):
     """Angle that, acting alone, would produce the measured f2 +- f1 sidebands (phase modulation of f2 by f1).
 
-    sideband sum / f2 = (f2/f1) * dtan * U1 / v,  U1 = sqrt(2) * peak wall velocity of f1 along the modulated axis,
+    sideband sum / f2 = (f2/f1) * dtan * U1 / v,  U1 = sqrt(2) * peak wall velocity of f1 (= the source velocity of the
+    test-record table) along the modulated axis, times cos(cut VTA) for vertical files (White and Gust 1979, Table 1),
     v = groove speed.  Vertical file: dtan = tan(playback VTA) - tan(cut VTA); lateral file: dtan = tan(HTA).
     It assumes that all the IMD comes from that one angle, so it is an upper bound, and a lateral file gives the
     size of the HTA only (the sign is chosen by the user, see the Side B tab).  x: (n, 2) excerpt over whole revolutions.
@@ -572,7 +573,8 @@ def imd_angle_estimate(x, fs, f1, f2, rad_mm, rpm, fs_cms, riaa, cut_vta, pv_kno
     a1 = float(np.median(amps))
     pv = (float(pv_known) if pv_known else a1 * fs_cms * (riaa_cut_gain(f1a) if riaa else 1.0))   # cm/s peak per wall
     v = 2 * np.pi * (rad_mm / 10.0) * rpm / 60.0                          # groove speed, cm/s
-    k = (f2a / f1a) * (2.0 * C45 * pv) / v                                # IMD fraction per unit of tan difference
+    fac = float(np.cos(np.radians(cut_vta))) if vert else 1.0
+    k = (f2a / f1a) * (2.0 * C45 * pv) * fac / v                          # IMD fraction per unit of tan difference
     imd = []
     for ch in (0, 1):
         t2, lo, up = imd_first_order(x[:, ch], fs, f1, f2)
@@ -589,11 +591,12 @@ def imd_angle_estimate(x, fs, f1, f2, rad_mm, rpm, fs_cms, riaa, cut_vta, pv_kno
 
 
 # ----------------------------------------------------------------------------- CBS STR-112 side B, formula angles
-# (table row, f1 [Hz], modulation, band level [dB], peak velocity per wall [m/s], groove radius [m])  White and Gust Table 2
+# (table row, f1 [Hz], modulation, band level [dB], peak source velocity [m/s] (= sqrt(2) x per wall), groove radius [m])
+# White and Gust Table 2 (400 Hz bands; the 200 Hz bands have half the velocity at the same level)
 SIDEB_TRACKS = [
     (2, 400, "lateral", 6, 0.0563, 0.138), (3, 400, "lateral", 9, 0.0796, 0.135),
     (4, 400, "lateral", 12, 0.1126, 0.132), (5, 400, "lateral", 15, 0.1592, 0.128),
-    (6, 400, "lateral", 18, 0.2242, 0.124),
+    (6, 400, "lateral", 18, 0.225, 0.123),
     (7, 400, "vertical", 6, 0.0563, 0.114), (8, 400, "vertical", 9, 0.0796, 0.110),
     (9, 400, "vertical", 12, 0.1126, 0.105),
     (10, 200, "lateral", 6, 0.02815, 0.100), (11, 200, "lateral", 9, 0.03980, 0.097),
@@ -750,7 +753,8 @@ def sideb_measure(raw, info, progress=None):
 def sideb_formula(r, cut_vta):
     """Formula angle (size for lateral bands) from the raw IMD of one band: both channels, left, right."""
     v = 2 * np.pi * (r["rad_mm"] * 1e-3) * SIDEB_RPM / 60.0
-    k = (r["f2"] / r["f1"]) * (2 * C45 * r["pv_cms"] * 1e-2) / v
+    fac = float(np.cos(np.radians(cut_vta))) if r["mod"] == "vertical" else 1.0
+    k = (r["f2"] / r["f1"]) * (r["pv_cms"] * 1e-2) * fac / v          # table velocity = source velocity along the axis
     out = []
     for imd in (0.5 * (r["imd_L"] + r["imd_R"]), r["imd_L"], r["imd_R"]):
         d = imd / 100.0 / k
@@ -758,6 +762,22 @@ def sideb_formula(r, cut_vta):
             else np.degrees(np.arctan(d))
         out.append(round(float(ang), 2))
     return out
+
+
+def hta_group_signs(outer, inner, terr_outer, terr_inner):
+    """Signs of the lateral HTA sizes. The outer bands (400 Hz, 128 to 138 mm) always have a numerically larger HTA than
+    the inner bands (200 Hz, 89 to 100 mm), whatever the signs: 4/2, 2/0, 1/-1 and -1/-3 are all possible. Each group
+    has one sign, and the signed values must satisfy min(outer) > max(inner). Of the combinations that do, the one whose
+    outer-minus-inner difference is closest to the arm geometry's is taken (the arm only enters through that difference,
+    never through the sign of a band). Returns (sign outer, sign inner, other valid combinations)."""
+    o, i = np.asarray(outer, float), np.asarray(inner, float)
+    want = float(np.mean(terr_outer) - np.mean(terr_inner))
+    ok = []
+    for so, si in ((1.0, -1.0), (1.0, 1.0), (-1.0, -1.0)):
+        if (so * o).min() > (si * i).max():
+            ok.append((abs(float(np.mean(so * o) - np.mean(si * i)) - want), so, si))
+    ok.sort()
+    return ok[0][1], ok[0][2], [(so, si) for _, so, si in ok[1:]]
 
 
 def fit_yaw_offset(sizes, terr):
@@ -1563,7 +1583,7 @@ with tabw:
             fm_f2 = md_.number_input("f2, high tone [Hz]", 500.0, 20000.0, 4000.0, 10.0, key="fm_f2",
                                      help="Nominal values; the actual tone peaks within 3 % are located automatically.")
             pk_known = float(st.number_input(
-                "Known f1 peak velocity per wall [cm/s] (0 = use the 0 dBFS level)", 0.0, 60.0, 0.0, 0.1, key="fm_pv",
+                "Known f1 peak velocity per wall [cm/s] (0 = use the 0 dBFS level). For the STR-112 table (source velocity) enter the table value divided by 1.414", 0.0, 60.0, 0.0, 0.1, key="fm_pv",
                 help="Test records list the groove velocity of each band (for example CBS STR-112: 5.63 cm/s for the 400 Hz "
                      "+6 dB band). If you enter it, the level calibration is not needed."))
             fs_m = winfo["fs"]
@@ -2048,15 +2068,12 @@ with tabsb:
                                                  format="%.2f", disabled=True))
                 sb_maxl = int(c3_.selectbox("Highest lateral level [dB]", [6, 9, 12, 15, 18], index=3, key="sb_maxl"))
                 sb_maxv = int(c4_.selectbox("Highest vertical level [dB]", [6, 9, 12], index=2, key="sb_maxv"))
-                yaw_mode = st.radio("Sign of the HTA (lateral bands give only its size)",
-                                    ["Fit the cartridge yaw offset to the bands (default)",
-                                     "Arm theory only (yaw offset 0)", "Enter the yaw offset"], key="sb_yawmode",
-                                    help="HTA at a radius = yaw offset + arm tracking error there. The tracking error falls "
-                                         "from the outer to the inner groove, so the outer HTA is always larger than the inner "
-                                         "one, whatever the signs: for example 4/2, 2/0, 1/-1 or -1/-3.")
-                yaw_in = 0.0
-                if yaw_mode.startswith("Enter"):
-                    yaw_in = float(st.number_input("Cartridge yaw offset [\u00b0]", -12.0, 12.0, 0.0, 0.05, key="sb_yaw_in"))
+                turn = float(st.number_input("Turn the cartridge by [\u00b0] (what-if: shifts all HTA points and curves by this much)",
+                                             -12.0, 12.0, 0.0, 0.05, format="%.2f", key="sb_turn",
+                                             help="0 = as measured. A cartridge yaw offset adds the same angle at every radius, so "
+                                                  "this moves every lateral point, the fitted curve and the table values up or "
+                                                  "down together and shows where the HTA would be after turning the cartridge. "
+                                                  "The grey arm-only curve stays."))
                 sgn_ = -1.0 if arm_flip else 1.0
                 res_sb = []
                 for r_ in rows_sb:
@@ -2068,24 +2085,32 @@ with tabsb:
                 lat_ = [r_ for r_ in res_sb if r_["mod"] == "lateral" and r_["use"]]
                 ver_ = [r_ for r_ in res_sb if r_["mod"] == "vertical" and r_["use"]]
                 yaw, yaw_rms, yaw_alt, yaw_note = 0.0, None, None, ""
-                if yaw_mode.startswith("Fit"):
-                    spread_ = (max(r_["rad_mm"] for r_ in lat_) - min(r_["rad_mm"] for r_ in lat_)) if lat_ else 0.0
-                    if len(lat_) >= 2 and spread_ >= 15.0:
-                        yaw, yaw_rms, yaw_alt = fit_yaw_offset([r_["dev"] for r_ in lat_], [r_["terr"] for r_ in lat_])
-                    else:
-                        yaw_note = "Not enough lateral bands at different radii to fit the yaw offset: 0 (arm theory) used."
-                elif yaw_mode.startswith("Enter"):
-                    yaw = yaw_in
-                    if lat_:
-                        yaw_rms = float(np.sqrt(np.mean([(abs(yaw + r_["terr"]) - r_["dev"]) ** 2 for r_ in lat_])))
+                lo_ = [r_ for r_ in lat_ if r_["tones"].startswith("400")]
+                li_ = [r_ for r_ in lat_ if not r_["tones"].startswith("400")]
+                gs_ = {}
+                if lo_ and li_:
+                    so_, si_, alt_c = hta_group_signs([r_["dev"] for r_ in lo_], [r_["dev"] for r_ in li_],
+                                                      [r_["terr"] for r_ in lo_], [r_["terr"] for r_ in li_])
+                    gs_ = {id(r_): so_ for r_ in lo_}
+                    gs_.update({id(r_): si_ for r_ in li_})
+                    sig_ = np.array([gs_[id(r_)] * r_["dev"] for r_ in lat_])
+                    yaw = float(np.mean(sig_ - np.array([r_["terr"] for r_ in lat_])))
+                    yaw_rms = float(np.sqrt(np.mean((sig_ - yaw - np.array([r_["terr"] for r_ in lat_])) ** 2)))
+                    if alt_c:
+                        yaw_alt = "other"
+                else:
+                    yaw_note = ("Both the 400 Hz (outer) and the 200 Hz (inner) lateral bands are needed to set the signs; "
+                                "all lateral values are shown positive.")
                 for r_ in res_sb:
                     if r_["mod"] == "lateral":
+                        sg_ = gs_.get(id(r_), 1.0)
                         r_["model"] = yaw + r_["terr"]
-                        sg_ = -1.0 if r_["model"] < 0 else 1.0
                     else:
                         r_["model"], sg_ = None, 1.0
                     r_["s_all"], r_["s_L"], r_["s_R"] = sg_ * r_["dev"], sg_ * r_["dev_L"], sg_ * r_["dev_R"]
                     ref_ = sb_hta0 if r_["mod"] == "lateral" else sb_cut
+                    sh_ = turn if r_["mod"] == "lateral" else 0.0
+                    r_["s_all"], r_["s_L"], r_["s_R"] = r_["s_all"] + sh_, r_["s_L"] + sh_, r_["s_R"] + sh_
                     r_["abs_all"], r_["abs_L"], r_["abs_R"] = ref_ + r_["s_all"], ref_ + r_["s_L"], ref_ + r_["s_R"]
                 if ver_:
                     mv_ = float(np.mean([r_["s_all"] for r_ in ver_]))
@@ -2095,13 +2120,13 @@ with tabsb:
                 if lat_:
                     outer_ = max(lat_, key=lambda r_: r_["rad_mm"])
                     inner_ = min(lat_, key=lambda r_: r_["rad_mm"])
-                    st.success(f"**HTA = yaw offset {yaw:+.2f}\u00b0 + arm tracking error:** "
-                               f"{sb_hta0 + outer_['model']:+.2f}\u00b0 at {outer_['rad_mm']:.0f} mm, "
-                               f"{sb_hta0 + inner_['model']:+.2f}\u00b0 at {inner_['rad_mm']:.0f} mm"
-                               + (f"  (size misfit {yaw_rms:.2f}\u00b0 rms)" if yaw_rms is not None else ""))
+                    st.success(f"**HTA, outer larger than inner:** {outer_['abs_all']:+.2f}\u00b0 at {outer_['rad_mm']:.0f} mm, "
+                               f"{inner_['abs_all']:+.2f}\u00b0 at {inner_['rad_mm']:.0f} mm  "
+                               f"(dashed curve: yaw offset {yaw + turn:+.2f}\u00b0 + arm tracking error"
+                               + (f", misfit {yaw_rms:.2f}\u00b0 rms" if yaw_rms is not None else "") + ")")
                 if yaw_alt is not None:
-                    st.warning(f"A second yaw offset ({yaw_alt:+.2f}\u00b0) fits almost as well: the bands do not separate "
-                               "them. Use the one that fits how the cartridge is mounted, or enter it.")
+                    st.warning("The sizes also allow another sign combination (both groups with the same sign, outer still larger "
+                               "than inner). The one closest to the arm geometry's outer-minus-inner difference is shown.")
                 if yaw_note:
                     st.info(yaw_note)
                 tab_sb = []
@@ -2111,7 +2136,7 @@ with tabsb:
                                    "Angle": "HTA" if r_["mod"] == "lateral" else "VTA",
                                    "Deviation [\u00b0]": round(r_["s_all"], 2), "Absolute [\u00b0]": round(r_["abs_all"], 2),
                                    "Left [\u00b0]": round(r_["abs_L"], 2), "Right [\u00b0]": round(r_["abs_R"], 2),
-                                   "Model HTA [\u00b0]": "" if r_["model"] is None else f"{sb_hta0 + r_['model']:+.2f}",
+                                   "Model HTA [\u00b0]": "" if r_["model"] is None else f"{sb_hta0 + turn + r_['model']:+.2f}",
                                    "Used": "yes" if r_["use"] else "no (above the level limit)"})
                 st.dataframe(tab_sb, use_container_width=True, hide_index=True)
                 fig_sb, ax_sb = plt.subplots(1, 2, figsize=(11.5, 4.6))
@@ -2126,8 +2151,9 @@ with tabsb:
                     a_ = ax_sb[k_]
                     if k_ == 0:
                         a_.plot(rr_, o_ + arm_c, color="0.6", lw=1.5, label="tonearm tracking error")
-                        if abs(yaw) > 0.005:
-                            a_.plot(rr_, o_ + yaw + arm_c, color=Gc, lw=1.2, ls="--", label=f"yaw offset {yaw:+.2f} + tracking error")
+                        if abs(yaw + turn) > 0.005:
+                            a_.plot(rr_, o_ + yaw + turn + arm_c, color=Gc, lw=1.2, ls="--",
+                                    label=f"yaw offset {yaw + turn:+.2f} + tracking error")
                     a_.axhline(o_, color="0.8", lw=0.8)
                     for r_ in rws_:
                         a_.plot([r_["rad_mm"]] * 2, [o_ + r_["s_L"], o_ + r_["s_R"]], "-", color=Gc, lw=1.2, alpha=0.7, zorder=3)
@@ -2155,9 +2181,9 @@ with tabsb:
                 d1_.download_button("Download the table (CSV)", csv_bytes(list(tab_sb[0].keys()), [list(t_.values()) for t_ in tab_sb]),
                                     "sideb_formula_table.csv", "text/csv", key="sb_dl_csv")
                 d2_.download_button("Download the plot (PNG)", png_.getvalue(), "sideb_formula_angles.png", "image/png", key="sb_dl_png")
-                st.caption("Lateral bands give the size of the HTA only. Its sign comes from the model HTA = yaw offset + arm "
-                           "tracking error (set the arm in the sidebar), with the yaw offset fitted to the bands. That needs "
-                           "lateral bands at different radii, which side B has. The left and right channels can differ by a "
+                st.caption("Lateral bands give the size of the HTA only. Signs: the outer (400 Hz) bands always have a numerically "
+                           "larger HTA than the inner (200 Hz) bands, with one sign per group (4/2, 2/0, 1/-1 or -1/-3). The "
+                           "dashed curve is the arm tracking error shifted by the fitted yaw offset. The left and right channels can differ by a "
                            "few tenths of a degree; quote the channel mean.")
 
 with tab4:
