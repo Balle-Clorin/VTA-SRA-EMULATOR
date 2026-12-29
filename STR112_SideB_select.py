@@ -4,13 +4,13 @@
 Reads sideb_results.csv from STR112_SideB_batch.py, drops the tracks that should not be trusted and plots the
 fitted HTA and VTA against groove radius, with the tonearm tracking error for comparison.
 
-    python STR112_SideB_select.py sideb_results.csv --out sideb_angles.png [--max-lat-db 12] [--max-vert-db 9]
+    python STR112_SideB_select.py sideb_results.csv --out sideb_angles.png [--max-lat-db 15] [--max-vert-db 9]
                            [--max-spread 0.25] [--min-gain 40] [--diagnostics]
 
 Default output: only the formula angles (the main result). --diagnostics adds the engine fits and the SRA panel.
 
 Selection rules (all can be changed on the command line):
-  * the highest bands are left out: lateral above --max-lat-db (default 12, so +15 and +18 go), vertical above
+  * the highest bands are left out: lateral above --max-lat-db (default 15, so only +18 goes), vertical above
     --max-vert-db (default 12, so +15 and up would go; the record has none);
   * a band is left out when the IMD of its two excerpts differs by more than --max-spread (relative std), or
     when the correction removes less than --min-gain percent of the input IMD (the model does not describe it);
@@ -77,6 +77,22 @@ def weighted_fit(x, y, w):
     return float(sol[0]), float(sol[1])
 
 
+def hta_group_signs(outer, inner, terr_outer, terr_inner):
+    """Signs of the lateral HTA sizes. The outer bands (400 Hz, 128 to 138 mm) always have a numerically larger HTA than
+    the inner bands (200 Hz, 89 to 100 mm), whatever the signs: 4/2, 2/0, 1/-1 and -1/-3 are all possible. Each group
+    has one sign, and the signed values must satisfy min(outer) > max(inner). Of the combinations that do, the one whose
+    outer-minus-inner difference is closest to the arm geometry's is taken (the arm only enters through that difference,
+    never through the sign of a band). Returns (sign outer, sign inner, other valid combinations)."""
+    o, i = np.asarray(outer, float), np.asarray(inner, float)
+    want = float(np.mean(terr_outer) - np.mean(terr_inner))
+    ok = []
+    for so, si in ((1.0, -1.0), (1.0, 1.0), (-1.0, -1.0)):
+        if (so * o).min() > (si * i).max():
+            ok.append((abs(float(np.mean(so * o) - np.mean(si * i)) - want), so, si))
+    ok.sort()
+    return ok[0][1], ok[0][2], [(so, si) for _, so, si in ok[1:]]
+
+
 def fit_yaw_offset(sizes, terr):
     """Cartridge yaw offset c [deg] such that the HTA at each radius is c + (arm tracking error there).
 
@@ -99,16 +115,16 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("csv")
     ap.add_argument("--out", default="sideb_angles.png")
-    ap.add_argument("--max-lat-db", type=int, default=12)
+    ap.add_argument("--max-lat-db", type=int, default=15)
     ap.add_argument("--max-vert-db", type=int, default=12)
     ap.add_argument("--max-spread", type=float, default=0.25)
     ap.add_argument("--min-gain", type=float, default=40.0)
     ap.add_argument("--cut-vta", type=float, default=16.5, help="reference VTA (the record cut), deg; plotted VTA = this + deviation")
     ap.add_argument("--cut-hta", type=float, default=0.0, help="reference HTA, deg; plotted HTA = this + deviation")
     ap.add_argument("--yaw-offset", default="fit",
-                    help="cartridge yaw offset c [deg]: HTA at a radius = c + arm tracking error there. 'fit' (default) fits c "
-                         "to the lateral band sizes, so outer is always larger than inner whatever the signs; a number "
-                         "fixes it (0 = pure arm theory)")
+                    help="what-if: turn the cartridge by this many degrees. A number is added to every lateral HTA value and "
+                         "to the fitted curve (0 or 'fit' = as measured). The signs themselves follow from the rule that "
+                         "the outer (400 Hz) bands are always numerically larger than the inner (200 Hz) bands")
     ap.add_argument("--diagnostics", action="store_true",
                     help="also draw the engine fits (joint, left, right, average), the omitted bands and the SRA panel")
     ap.add_argument("--arm", default="233.15,215.35,23.64",
@@ -129,30 +145,38 @@ def main(argv=None):
         if c:
             r["main_L"], r["main_R"] = c["L"], c["R"]
             r["main_avg"] = 0.5 * (c["L"] + c["R"])
-    # lateral sign: HTA(r) = c + arm tracking error(r), c = cartridge yaw offset (fitted to the sizes, or given)
+    # lateral signs: one sign per group, outer (400 Hz) always numerically larger than inner (200 Hz)
     for r in rows:
         r["model_hta"] = None
     lat_fit = [r for r in rows if r["modulation"] == "lateral" and r["formula"] is not None and not r["top"]]
     yaw, yaw_rms, yaw_alt, yaw_note = 0.0, None, None, ""
-    if a.yaw_offset.strip().lower() == "fit":
-        spread = (max(r["radius_mm"] for r in lat_fit) - min(r["radius_mm"] for r in lat_fit)) if lat_fit else 0.0
-        if len(lat_fit) >= 2 and spread >= 15.0:
-            yaw, yaw_rms, yaw_alt = fit_yaw_offset([r["formula"] for r in lat_fit], [r["arm_err"] for r in lat_fit])
-        elif lat_fit:
-            yaw_note = "lateral bands cover less than 15 mm of radius: yaw offset not fitted, 0 (arm theory) used"
-    else:
-        yaw = float(a.yaw_offset)
-        if lat_fit:
-            yaw_rms = float(np.sqrt(np.mean([(abs(yaw + r["arm_err"]) - r["formula"]) ** 2 for r in lat_fit])))
+    turn = 0.0 if a.yaw_offset.strip().lower() == "fit" else float(a.yaw_offset)      # what-if shift of every lateral value
+    lo_ = [r for r in lat_fit if r["tones"].startswith("400")]
+    li_ = [r for r in lat_fit if not r["tones"].startswith("400")]
+    gs = {}
+    if lo_ and li_:
+        so, si, alt_c = hta_group_signs([r["formula"] for r in lo_], [r["formula"] for r in li_],
+                                        [r["arm_err"] for r in lo_], [r["arm_err"] for r in li_])
+        gs = {id(r): so for r in lo_}
+        gs.update({id(r): si for r in li_})
+        sig = np.array([gs[id(r)] * r["formula"] for r in lat_fit])
+        te = np.array([r["arm_err"] for r in lat_fit])
+        yaw = float(np.mean(sig - te))
+        yaw_rms = float(np.sqrt(np.mean((sig - yaw - te) ** 2)))
+        if alt_c:
+            yaw_alt = 1.0
+    elif lat_fit:
+        yaw_note = "both the 400 Hz (outer) and 200 Hz (inner) lateral bands are needed to set the signs: all shown positive"
     for r in rows:
         if r["formula"] is None:
             continue
         if r["modulation"] == "lateral":
-            r["model_hta"] = yaw + r["arm_err"]
-            sg = -1.0 if r["model_hta"] < 0 else 1.0
+            r["model_hta"] = yaw + turn + r["arm_err"]
+            sg = gs.get(id(r), 1.0)
+            sh = turn
         else:
-            sg = 1.0
-        r["f_all"], r["f_L"], r["f_R"] = sg * r["formula"], sg * r["formula_L"], sg * r["formula_R"]
+            sg, sh = 1.0, 0.0
+        r["f_all"], r["f_L"], r["f_R"] = sg * r["formula"] + sh, sg * r["formula_L"] + sh, sg * r["formula_R"] + sh
     print(" row  tones      mod       dB  R[mm]   main angle [deg]: joint   left  right  avg    arm   formula (L, R)     IMD in -> out [%]  note")
     for r in rows:
         lr = ("%+6.2f %+6.2f %+6.2f" % (r["main_L"], r["main_R"], r["main_avg"])) if "main_L" in r else "     -      -      -"
@@ -173,7 +197,7 @@ def main(argv=None):
     main_rows = [r for r in rows if "f_all" in r and not r["top"]]
     fl = [r for r in main_rows if r["modulation"] == "lateral"]
     fv = [r for r in main_rows if r["modulation"] == "vertical"]
-    print("\nMAIN RESULT (formula from raw IMD; upper bound; lateral sign from the yaw offset + arm tracking error)")
+    print("\nMAIN RESULT (formula from raw IMD; upper bound; lateral signs: outer larger than inner)")
     if fv:
         v = np.array([r["f_all"] for r in fv])
         print("  VTA deviation (playback - reference), %d vertical bands: mean %+.2f deg, range %+.2f .. %+.2f, std %.2f"
@@ -189,10 +213,10 @@ def main(argv=None):
             print("     row %2d  %s +%d dB  %5.1f mm  HTA %+5.2f (L %+5.2f, R %+5.2f)   model %+5.2f  (arm only %+5.2f)" % (
                 r["no"], r["tones"], r["band_db"], r["radius_mm"], a.cut_hta + r["f_all"], a.cut_hta + r["f_L"],
                 a.cut_hta + r["f_R"], a.cut_hta + r["model_hta"], a.cut_hta + r["arm_err"]))
-        print("  cartridge yaw offset c = %+.2f deg (HTA = c + arm tracking error; outer larger than inner)%s" % (
-            yaw, "" if yaw_rms is None else ", size misfit rms %.2f deg" % yaw_rms))
+        print("  cartridge yaw offset c = %+.2f deg (curve: c + arm tracking error; outer larger than inner)%s" % (
+            yaw + turn, "" if yaw_rms is None else ", size misfit rms %.2f deg" % yaw_rms))
         if yaw_alt is not None:
-            print("  note: a second yaw offset (%+.2f deg) fits almost as well; the bands do not separate them" % yaw_alt)
+            print("  note: the sizes also allow another sign combination (same sign in both groups); the one closest to the arm geometry is shown")
         if yaw_note:
             print("  note: " + yaw_note)
 
@@ -227,8 +251,8 @@ def main(argv=None):
         o = a.cut_hta if key == "hta" else a.cut_vta
         if key == "hta":
             a_.plot(rr, o + arm, color="0.6", lw=1.5, label="tonearm tracking error (SME V)")
-            if abs(yaw) > 0.005:
-                a_.plot(rr, o + yaw + arm, color=G, lw=1.2, ls="--", label="fitted: yaw offset %+.2f + tracking error" % yaw)
+            if abs(yaw + turn) > 0.005:
+                a_.plot(rr, o + yaw + turn + arm, color=G, lw=1.2, ls="--", label="fitted: yaw offset %+.2f + tracking error" % (yaw + turn))
         a_.axhline(o, color="0.8", lw=0.8)
         if a.diagnostics:
             for r in rows_all:
@@ -253,7 +277,7 @@ def main(argv=None):
             a_.plot(r["radius_mm"], o + r["f_all"], "D", color=G, ms=9, mec="k", mew=0.8, zorder=4)
             a_.annotate("+%d" % r["band_db"], (r["radius_mm"], o + r["f_all"]), textcoords="offset points",
                         xytext=(7, 4), fontsize=7)
-        a_.plot([], [], "D", color=G, mec="k", label="formula from raw IMD" + (" (size; sign from the yaw-offset model)" if k == 0 else ""))
+        a_.plot([], [], "D", color=G, mec="k", label="formula from raw IMD" + (" (size; outer larger than inner)" if k == 0 else ""))
         a_.plot([], [], "-", color=G, lw=1.2, label="formula, left to right channel")
         if a.diagnostics:
             a_.plot([], [], "o", color="0.3", mec="k", ms=9, label="engine joint fit")
@@ -267,7 +291,7 @@ def main(argv=None):
             m = np.mean([r["f_all"] for r in fv])
             a_.axhline(o + m, color=G, lw=1, ls=":")
             a_.text(0.02, 0.04, "mean VTA %.2f deg  (= %.1f + %.2f)" % (o + m, o, m),
-                    transform=a_.transAxes, fontsize=8, color="darkgreen")
+                    transform=a_.transAxes, fontsize=11, color="darkgreen")
             a_.set_ylim(o - 0.5, o + max(5.0, max(r["f_all"] for r in fv) + 0.8))
         a_.set_xlabel("groove radius [mm]")
         a_.set_ylabel(ylab)
