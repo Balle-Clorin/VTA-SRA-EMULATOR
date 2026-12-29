@@ -2173,10 +2173,11 @@ with tabsb:
                     a_.set_title(ttl_)
                     a_.grid(alpha=0.25)
                     if k_ == 0:
-                        a_.legend(fontsize=7, loc="lower right")
+                        a_.legend(fontsize=7, loc="upper left")
                     else:
                         a_.legend(fontsize=7, loc="lower right", bbox_to_anchor=(0.99, 0.10))
-                fig_sb.tight_layout()
+                fig_sb.tight_layout(rect=(0, 0.04, 1, 1))
+                fig_sb.text(0.5, 0.012, up_sb.name, ha="center", va="bottom", fontsize=9, color=GRID_C if False else "0.8")
                 png_ = io.BytesIO()
                 fig_sb.savefig(png_, format="png", dpi=150)
                 show(fig_sb)

@@ -310,7 +310,14 @@ def main(argv=None):
         a3.set_xticks([6, 9, 12])
         a3.grid(alpha=0.25)
         a3.legend(fontsize=8)
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0.04, 1, 1))
+    import os as _os
+    _name = _os.path.basename(a.csv)
+    for _suf in ("_results.csv", ".csv"):
+        if _name.endswith(_suf):
+            _name = _name[:-len(_suf)]
+            break
+    fig.text(0.5, 0.012, _name, ha="center", va="bottom", fontsize=9)
     fig.savefig(a.out, dpi=150)
     print("\nplot written to", a.out)
 
