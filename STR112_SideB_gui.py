@@ -10,7 +10,7 @@ HOW TO USE (Spyder or any Python on a PC, no command line needed)
   4. Press "Analyse side B". The VTA and HTA result, the plot and the table appear when it is done.
 
 The main result is the formula angle from the raw IMD (takes about a minute for the whole side). The slow
-engine fit is optional and only gives the extra diagnostics view.
+the Method box chooses between the Gust FM formula (fast) and the groove-model fit (slow).
 
 Needs Python with numpy, scipy, matplotlib and Pillow (all part of Anaconda, which Spyder normally comes with).
 
@@ -63,12 +63,11 @@ class App:
         self.arm_l = v(value="233.15")
         self.arm_d = v(value="215.35")
         self.arm_o = v(value="23.64")
-        self.yaw = v(value="fit")
-        self.max_lat = v(value="12")
+        self.yaw = v(value="0")
+        self.max_lat = v(value="15")
         self.max_vert = v(value="12")
         self.jobs = v(value="2")
-        self.fit = tk.BooleanVar(value=False)
-        self.diag = tk.BooleanVar(value=False)
+        self.method = tk.StringVar(value="gust")      # gust = FM formula (fast), groove = groove-model fit (slow)
         self.status = v(value="Choose the recording of side B and press Analyse.")
         self._build()
         self.root.after(150, self._poll)
@@ -92,13 +91,17 @@ class App:
                  ("Arm effective length [mm]", self.arm_l), ("Pivot-spindle [mm]", self.arm_d),
                  ("Offset angle [deg]", self.arm_o), ("Highest lateral level [dB]", self.max_lat),
                  ("Highest vertical level [dB]", self.max_vert),
-                 ("Cartridge yaw offset [deg] (fit = from the data)", self.yaw))
+                 ("Turn the cartridge by [deg] (0 = as measured)", self.yaw))
         for i, (lab, var) in enumerate(items):
             r, c = divmod(i, 4)
             ttk.Label(st, text=lab).grid(row=2 * r, column=c, sticky="w", **pad)
             ttk.Entry(st, textvariable=var, width=12).grid(row=2 * r + 1, column=c, sticky="w", **pad)
-        ttk.Checkbutton(st, text="Also run the engine fit (slow, may take an hour or more; only for the diagnostics view)",
-                        variable=self.fit).grid(row=4, column=0, columnspan=3, sticky="w", **pad)
+        mf = ttk.LabelFrame(st, text="Method")
+        mf.grid(row=4, column=0, columnspan=3, sticky="w", **pad)
+        ttk.Radiobutton(mf, text="Gust FM formula  (fast: seconds)", value="gust", variable=self.method,
+                        command=self._method_changed).pack(anchor="w", padx=6)
+        ttk.Radiobutton(mf, text="Groove model fit  (slow: may take an hour or more)", value="groove", variable=self.method,
+                        command=self._method_changed).pack(anchor="w", padx=6)
         ttk.Label(st, text="Processes for the fit").grid(row=4, column=3, sticky="e", **pad)
         ttk.Spinbox(st, from_=1, to=8, width=4, textvariable=self.jobs).grid(row=4, column=4, sticky="w", **pad)
 
@@ -110,9 +113,6 @@ class App:
         self.btn_stop.pack(side="left", padx=4)
         self.btn_redraw = ttk.Button(bar, text="Redraw with these settings", command=self._redraw, state="disabled")
         self.btn_redraw.pack(side="left", padx=4)
-        self.chk_diag = ttk.Checkbutton(bar, text="Show diagnostics (engine fits)", variable=self.diag,
-                                        command=self._redraw, state="disabled")
-        self.chk_diag.pack(side="left", padx=12)
         ttk.Button(bar, text="Open results folder", command=self._open_folder).pack(side="right", padx=4)
         self.prog = ttk.Progressbar(self.root, mode="determinate")
         self.prog.pack(fill="x", padx=12, pady=2)
@@ -190,7 +190,7 @@ class App:
             if s["yaw"].lower() != "fit":
                 float(s["yaw"])
         except ValueError:
-            messagebox.showerror("Settings", "One of the settings is not a number (the yaw offset may also be the word fit).")
+            messagebox.showerror("Settings", "One of the settings is not a number (the cartridge turn may also be the word fit).")
             return None
         return s
 
@@ -220,11 +220,10 @@ class App:
         self.btn_go.configure(state="disabled")
         self.btn_stop.configure(state="normal")
         self.btn_redraw.configure(state="disabled")
-        self.chk_diag.configure(state="disabled")
         self.prog.configure(value=0, maximum=1)
         self.status.set("Working ...")
         self.log.delete("1.0", "end")
-        fit = bool(self.fit.get())
+        fit = self.method.get() == "groove"
 
         def work():
             try:
@@ -282,13 +281,14 @@ class App:
             import STR112_SideB_select as ss
             with open(self.csv_path, newline="") as fh:
                 has_fit = all(r.get("sra_err") not in (None, "") for r in csv.DictReader(fh))
-            diag = bool(self.diag.get()) and has_fit
-            png = self.stem_path + ("_angles_diagnostics.png" if diag else "_angles.png")
+            groove = self.method.get() == "groove" and has_fit
+            if self.method.get() == "groove" and not has_fit:
+                self._log("(this result was made with the Gust FM method only: choose Analyse side B to run the groove model fit)")
+            png = self.stem_path + ("_angles_groove.png" if groove else "_angles.png")
             argv = [self.csv_path, "--out", png, "--cut-vta", str(s["cut_vta"]), "--cut-hta", str(s["cut_hta"]),
                     "--max-lat-db", str(s["max_lat"]), "--max-vert-db", str(s["max_vert"]), "--yaw-offset", s["yaw"],
                     "--arm", "%g,%g,%g" % (s["arm"]["l_eff"], s["arm"]["d_piv"], s["arm"]["offset"])]
-            if diag:
-                argv.append("--diagnostics")
+            argv += ["--method", "groove" if groove else "gust"]
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 ss.main(argv)
@@ -303,20 +303,24 @@ class App:
             import re
             mv = re.search(r"-> VTA = ([0-9.]+) \+ ([-+0-9.]+) = ([0-9.]+) deg", text)
             mh = re.search(r"yaw offset c = ([-+0-9.]+) deg", text)
-            self.headline.set(("VTA %s\u00b0  (%s + %s)" % (mv.group(3), mv.group(1), mv.group(2)) if mv else "VTA: no vertical bands")
-                              + ("      HTA = %s\u00b0 yaw offset + arm tracking error" % mh.group(1) if mh else ""))
+            self.headline.set(("[Groove model]  " if groove else "[Gust FM formula]  ") + ("VTA %s\u00b0  (%s + %s)" % (mv.group(3), mv.group(1), mv.group(2)) if mv else "VTA: no vertical bands")
+                              + ("      HTA curve = %s\u00b0 yaw offset + arm tracking error, outer larger than inner" % mh.group(1) if mh else ""))
             from PIL import Image
             self.pil_img = Image.open(png)
             self.pil_img.load()
             self._show_image()
             self._fill_table(png)
             self.btn_redraw.configure(state="normal")
-            self.chk_diag.configure(state="normal" if has_fit else "disabled")
             if first:
                 self.nb.select(self.tab_res)
         except Exception:
             self._log(traceback.format_exc())
             messagebox.showerror("Plot", "The plot could not be made. See the Log tab.")
+
+    def _method_changed(self):
+        """Switching the method: re-draw when a result exists; the groove model needs its own (slow) analysis run."""
+        if self.csv_path and os.path.isfile(self.csv_path):
+            self._redraw()
 
     def _show_image(self):
         if self.pil_img is None:

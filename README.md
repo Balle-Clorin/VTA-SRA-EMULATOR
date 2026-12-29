@@ -1,5 +1,7 @@
 # Stylus SRA / VTA mismatch distortion Emulator&Corrector
 
+- **Side B method switch (PC GUI)**: the *Method* box in `STR112_SideB_gui.py` chooses between the Gust FM formula (fast, seconds) and the groove-model fit (slow, an hour or more; run on the PC only). `STR112_SideB_select.py --method gust|groove` does the same from the command line. The Streamlit Side B tab uses the Gust FM formula only.
+
 - **REV35**: the STR-112 table velocities (White and Gust 1979, Table 2) are source velocities, not per-wall velocities, so the Side B formula uses them as they are, times cos(cut VTA) for the vertical bands. Angles from the raw IMD are about 1.4 times larger than before (side B recording: VTA 22.5 instead of 20.6 deg).
 - **REV34**: bands are identified by tone pair (200/400 Hz) and type (lateral/vertical), not by counting 16, so a side B recording with the +18 dB bands (or other bands) cut out works in the app tab and in the `STR112_SideB_*` scripts. A missing band is recognised from the 3 dB level steps; shortened bands are handled.
 Streamlit app (`app.py`, REV33) that simulates a rigid line-contact stylus (MicroRidge-like) riding a

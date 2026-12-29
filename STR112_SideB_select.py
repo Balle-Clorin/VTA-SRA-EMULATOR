@@ -125,6 +125,9 @@ def main(argv=None):
                     help="what-if: turn the cartridge by this many degrees. A number is added to every lateral HTA value and "
                          "to the fitted curve (0 or 'fit' = as measured). The signs themselves follow from the rule that "
                          "the outer (400 Hz) bands are always numerically larger than the inner (200 Hz) bands")
+    ap.add_argument("--method", choices=("gust", "groove"), default="gust",
+                    help="gust: angles from the FM formula of White and Gust (fast, the default). groove: angles from the "
+                         "groove-model fit (needs a results file made with the engine fit)")
     ap.add_argument("--diagnostics", action="store_true",
                     help="also draw the engine fits (joint, left, right, average), the omitted bands and the SRA panel")
     ap.add_argument("--arm", default="233.15,215.35,23.64",
@@ -133,6 +136,13 @@ def main(argv=None):
     rows = load(a.csv)
     chan = load_channels(a.csv)
     has_fit = all(r["sra_err"] is not None for r in rows)
+    if a.method == "groove" and not has_fit:
+        print("(no engine fit in this results file, so the groove model result is not available: showing the Gust FM formula. "
+              "Run the analysis with the groove model method.)")
+        a.method = "gust"
+    groove = a.method == "groove"
+    if groove:
+        a.diagnostics = True
     if a.diagnostics and not has_fit:
         print("(no engine fit in this results file, so no diagnostics: run the analysis with the engine fit ticked)")
         a.diagnostics = False
@@ -197,12 +207,39 @@ def main(argv=None):
     main_rows = [r for r in rows if "f_all" in r and not r["top"]]
     fl = [r for r in main_rows if r["modulation"] == "lateral"]
     fv = [r for r in main_rows if r["modulation"] == "vertical"]
-    print("\nMAIN RESULT (formula from raw IMD; upper bound; lateral signs: outer larger than inner)")
+    yaw_plot, turn_plot = yaw, turn
+    if groove:
+        gl_ok = [r for r in ok_lat]
+        print("\nMAIN RESULT (groove model fit: the contact model is searched for the SRA, VTA and HTA that reproduce the measured IMD)")
+        if ok_ver:
+            v = np.array([r["main_joint"] for r in ok_ver])
+            print("  VTA deviation (playback - reference), %d vertical bands: mean %+.2f deg, range %+.2f .. %+.2f, std %.2f"
+                  % (len(v), v.mean(), v.min(), v.max(), v.std()))
+            print("  -> VTA = %.1f + %.2f = %.2f deg (reference %.1f)" % (a.cut_vta, v.mean(), a.cut_vta + v.mean(), a.cut_vta))
+            for tone in ("400+4000", "200+4000"):
+                vv = [r["main_joint"] for r in ok_ver if r["tones"] == tone]
+                if vv:
+                    print("     %s: mean %+.2f (%d bands)" % (tone, np.mean(vv), len(vv)))
+            print("  SRA error (diagnostic, should not change with level): mean %+.2f deg" % np.mean([r["sra_err"] for r in ok_ver]))
+        if gl_ok:
+            print("  HTA (right channel leads positive), %d lateral bands:" % len(gl_ok))
+            te_ = np.array([r["arm_err"] for r in gl_ok])
+            hs_ = np.array([r["main_joint"] for r in gl_ok])
+            yaw_g = float(np.mean(hs_ - te_))
+            rms_g = float(np.sqrt(np.mean((hs_ - yaw_g - te_) ** 2)))
+            for r in gl_ok:
+                print("     row %2d  %s +%d dB  %5.1f mm  HTA %+5.2f   model %+5.2f  (arm only %+5.2f)" % (
+                    r["no"], r["tones"], r["band_db"], r["radius_mm"], a.cut_hta + r["main_joint"],
+                    a.cut_hta + yaw_g + r["arm_err"], a.cut_hta + r["arm_err"]))
+            print("  cartridge yaw offset c = %+.2f deg (curve: c + arm tracking error), misfit rms %.2f deg" % (yaw_g, rms_g))
+            yaw_plot, turn_plot = yaw_g, 0.0
+        print("\nFor comparison, the Gust FM formula:")
+    print("\n%s (formula from raw IMD; upper bound; lateral signs: outer larger than inner)" % ("GUST FM FORMULA" if groove else "MAIN RESULT"))
     if fv:
         v = np.array([r["f_all"] for r in fv])
         print("  VTA deviation (playback - reference), %d vertical bands: mean %+.2f deg, range %+.2f .. %+.2f, std %.2f"
               % (len(v), v.mean(), v.min(), v.max(), v.std()))
-        print("  -> VTA = %.1f + %.2f = %.2f deg (reference %.1f)" % (a.cut_vta, v.mean(), a.cut_vta + v.mean(), a.cut_vta))
+        print("  %s VTA = %.1f + %.2f = %.2f deg (reference %.1f)" % ("Gust:" if groove else "->", a.cut_vta, v.mean(), a.cut_vta + v.mean(), a.cut_vta))
         for tone in ("400+4000", "200+4000"):
             vv = [r["f_all"] for r in fv if r["tones"] == tone]
             if vv:
@@ -213,13 +250,23 @@ def main(argv=None):
             print("     row %2d  %s +%d dB  %5.1f mm  HTA %+5.2f (L %+5.2f, R %+5.2f)   model %+5.2f  (arm only %+5.2f)" % (
                 r["no"], r["tones"], r["band_db"], r["radius_mm"], a.cut_hta + r["f_all"], a.cut_hta + r["f_L"],
                 a.cut_hta + r["f_R"], a.cut_hta + r["model_hta"], a.cut_hta + r["arm_err"]))
-        print("  cartridge yaw offset c = %+.2f deg (curve: c + arm tracking error; outer larger than inner)%s" % (
-            yaw + turn, "" if yaw_rms is None else ", size misfit rms %.2f deg" % yaw_rms))
+        print("  %s = %+.2f deg (curve: c + arm tracking error; outer larger than inner)%s" % (
+            "Gust: yaw offset" if groove else "cartridge yaw offset c", yaw + turn,
+            "" if yaw_rms is None else ", size misfit rms %.2f deg" % yaw_rms))
         if yaw_alt is not None:
             print("  note: the sizes also allow another sign combination (same sign in both groups); the one closest to the arm geometry is shown")
         if yaw_note:
             print("  note: " + yaw_note)
 
+    if groove:                      # the table and the markers follow the groove model: kept bands, engine values
+        fl = [r for r in ok_lat]
+        fv = [r for r in ok_ver]
+        for r in fl + fv:
+            r["f_all"] = r["main_joint"]
+            r["f_L"] = r.get("main_L", r["main_joint"])
+            r["f_R"] = r.get("main_R", r["main_joint"])
+            if r["modulation"] == "lateral":
+                r["model_hta"] = yaw_plot + r["arm_err"]
     # result table: one line per band, written next to the plot as CSV
     import os
     tab = os.path.splitext(a.out)[0] + "_table.csv"
@@ -251,8 +298,9 @@ def main(argv=None):
         o = a.cut_hta if key == "hta" else a.cut_vta
         if key == "hta":
             a_.plot(rr, o + arm, color="0.6", lw=1.5, label="tonearm tracking error (SME V)")
-            if abs(yaw + turn) > 0.005:
-                a_.plot(rr, o + yaw + turn + arm, color=G, lw=1.2, ls="--", label="fitted: yaw offset %+.2f + tracking error" % (yaw + turn))
+            if abs(yaw_plot + turn_plot) > 0.005:
+                a_.plot(rr, o + yaw_plot + turn_plot + arm, color=G, lw=1.2, ls="--",
+                        label="fitted: yaw offset %+.2f + tracking error" % (yaw_plot + turn_plot))
         a_.axhline(o, color="0.8", lw=0.8)
         if a.diagnostics:
             for r in rows_all:
@@ -272,13 +320,14 @@ def main(argv=None):
                 c0, c1 = weighted_fit(x, y, np.array(w))
                 xs = np.array([x.min() - 5, x.max() + 5])
                 a_.plot(xs, c0 + c1 * xs, "k--", lw=1, label="engine fit: weighted line (kept bands)")
-        for r in fm_rows:       # formula result: left-right spread as a thin bar, joint value as the diamond
+        for r in ([] if groove else fm_rows):       # formula result: left-right spread as a thin bar, joint value as the diamond
             a_.plot([r["radius_mm"]] * 2, [o + r["f_L"], o + r["f_R"]], "-", color=G, lw=1.2, alpha=0.7, zorder=3)
             a_.plot(r["radius_mm"], o + r["f_all"], "D", color=G, ms=9, mec="k", mew=0.8, zorder=4)
             a_.annotate("+%d" % r["band_db"], (r["radius_mm"], o + r["f_all"]), textcoords="offset points",
                         xytext=(7, 4), fontsize=7)
-        a_.plot([], [], "D", color=G, mec="k", label="formula from raw IMD" + (" (size; outer larger than inner)" if k == 0 else ""))
-        a_.plot([], [], "-", color=G, lw=1.2, label="formula, left to right channel")
+        if not groove:
+            a_.plot([], [], "D", color=G, mec="k", label="formula from raw IMD" + (" (size; outer larger than inner)" if k == 0 else ""))
+            a_.plot([], [], "-", color=G, lw=1.2, label="formula, left to right channel")
         if a.diagnostics:
             a_.plot([], [], "o", color="0.3", mec="k", ms=9, label="engine joint fit")
             a_.plot([], [], "<", color="0.3", label="engine, left channel")
@@ -288,14 +337,14 @@ def main(argv=None):
             a_.plot([], [], "o", color="tab:red", label="200+4000 (kept)")
             a_.plot([], [], "o", mfc="none", color="0.55", label="omitted by the engine rules")
         if key == "vta_err" and fv:
-            m = np.mean([r["f_all"] for r in fv])
+            m = np.mean([r["f_all"] for r in fv])             # groove mode: engine values of the kept bands
             a_.axhline(o + m, color=G, lw=1, ls=":")
             a_.text(0.02, 0.10, "mean VTA %.2f deg  (= %.1f + %.2f)" % (o + m, o, m),
                     transform=a_.transAxes, fontsize=11, color="darkgreen")
             a_.set_ylim(o - 0.5, o + max(5.0, max(r["f_all"] for r in fv) + 0.8))
         a_.set_xlabel("groove radius [mm]")
         a_.set_ylabel(ylab)
-        a_.set_title(title)
+        a_.set_title(title + (" (groove model fit)" if groove else " (Gust FM formula)"))
         a_.grid(alpha=0.25)
         a_.legend(fontsize=7, loc="upper left" if key == "hta" else ("lower right" if a.diagnostics else "upper right"))
     if a.diagnostics:
