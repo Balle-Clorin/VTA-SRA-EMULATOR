@@ -2165,14 +2165,17 @@ with tabsb:
                     if k_ == 1 and rws_:
                         mm_ = float(np.mean([r_["s_all"] for r_ in rws_]))
                         a_.axhline(o_ + mm_, color=Gc, lw=1, ls=":")
-                        a_.text(0.02, 0.04, f"mean VTA {o_ + mm_:.2f}\u00b0  (= {o_:g} + {mm_:.2f})", transform=a_.transAxes,
+                        a_.text(0.02, 0.10, f"mean VTA {o_ + mm_:.2f}\u00b0  (= {o_:g} + {mm_:.2f})", transform=a_.transAxes,
                                 fontsize=12, color="lightgreen")
                         a_.set_ylim(o_ - 0.5, o_ + max(5.0, max(r_["s_all"] for r_ in rws_) + 0.8))
                     a_.set_xlabel("groove radius [mm]")
                     a_.set_ylabel(yl_)
                     a_.set_title(ttl_)
                     a_.grid(alpha=0.25)
-                    a_.legend(fontsize=7, loc="upper left" if k_ == 0 else "upper right")
+                    if k_ == 0:
+                        a_.legend(fontsize=7, loc="lower right")
+                    else:
+                        a_.legend(fontsize=7, loc="lower right", bbox_to_anchor=(0.99, 0.10))
                 fig_sb.tight_layout()
                 png_ = io.BytesIO()
                 fig_sb.savefig(png_, format="png", dpi=150)

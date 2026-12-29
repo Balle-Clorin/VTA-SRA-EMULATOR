@@ -290,7 +290,7 @@ def main(argv=None):
         if key == "vta_err" and fv:
             m = np.mean([r["f_all"] for r in fv])
             a_.axhline(o + m, color=G, lw=1, ls=":")
-            a_.text(0.02, 0.04, "mean VTA %.2f deg  (= %.1f + %.2f)" % (o + m, o, m),
+            a_.text(0.02, 0.10, "mean VTA %.2f deg  (= %.1f + %.2f)" % (o + m, o, m),
                     transform=a_.transAxes, fontsize=11, color="darkgreen")
             a_.set_ylim(o - 0.5, o + max(5.0, max(r["f_all"] for r in fv) + 0.8))
         a_.set_xlabel("groove radius [mm]")
